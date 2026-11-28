@@ -1753,12 +1753,41 @@ function parseHtmlImports(filePath: string, content: string, allFiles: CodeFile[
 }
 
 function findHtmlClosingTagLine(lines: string[], startLineIdx: number, tag: string): number {
+  if (tag === 'script' || tag === 'style') {
+    const closeRawRe = new RegExp(`</${tag}\\s*>`, 'i');
+    const firstLine = lines[startLineIdx] ?? '';
+    const gtIdx = firstLine.indexOf('>');
+    if (gtIdx !== -1 && closeRawRe.test(firstLine.slice(gtIdx + 1))) {
+      return startLineIdx + 1;
+    }
+    for (let i = startLineIdx + 1; i < lines.length; i++) {
+      if (closeRawRe.test(lines[i])) return i + 1;
+    }
+    return lines.length;
+  }
+
   const openTagRe = new RegExp(`<${tag}(?:\\s|>)`, 'gi');
-  const closeTagRe = new RegExp(`</${tag}>`, 'gi');
+  const closeTagRe = new RegExp(`</${tag}\\s*>`, 'gi');
+  const selfCloseRe = new RegExp(`<${tag}\\b[^>]*/>`, 'gi');
   let depth = 0;
+  let inRawTag: 'script' | 'style' | null = null;
   for (let i = startLineIdx; i < lines.length; i++) {
     const line = lines[i];
-    const opens = line.match(openTagRe)?.length ?? 0;
+    if (inRawTag) {
+      if (new RegExp(`</${inRawTag}\\s*>`, 'i').test(line)) {
+        inRawTag = null;
+      }
+      continue;
+    }
+    const rawOpen = line.match(/<(script|style)(?:\s|>)/i);
+    if (rawOpen && i > startLineIdx) {
+      const rTag = rawOpen[1].toLowerCase() as 'script' | 'style';
+      if (!new RegExp(`</${rTag}\\s*>`, 'i').test(line)) {
+        inRawTag = rTag;
+      }
+      continue;
+    }
+    const opens = (line.match(openTagRe)?.length ?? 0) - (line.match(selfCloseRe)?.length ?? 0);
     const closes = line.match(closeTagRe)?.length ?? 0;
     depth += opens - closes;
     if (depth <= 0 && i >= startLineIdx) {
@@ -1766,6 +1795,17 @@ function findHtmlClosingTagLine(lines: string[], startLineIdx: number, tag: stri
     }
   }
   return lines.length;
+}
+
+function dedentLinesWithMinIndent(rawLines: string[]): string {
+  let minIndent = Infinity;
+  for (const l of rawLines) {
+    if (!l.trim()) continue;
+    const indent = (l.match(/^[ \t]*/) || [''])[0].length;
+    if (indent < minIndent) minIndent = indent;
+  }
+  if (!Number.isFinite(minIndent) || minIndent <= 0) return rawLines.join('\n');
+  return rawLines.map((l) => (l.length >= minIndent ? l.slice(minIndent) : l.trimStart())).join('\n');
 }
 
 function parseHtmlSymbols(file: CodeFile): AstSymbolNode[] {
@@ -1789,13 +1829,76 @@ function parseHtmlSymbols(file: CodeFile): AstSymbolNode[] {
     const classMatch = attrs.match(/\bclass=["']([^"'\s]+)/i);
     // Only extract <div> if it has an explicit id so we don't noise-split layout wrappers
     if (tag === 'div' && !idMatch) continue;
-    if (tag === 'script' && /\bsrc=/.test(attrs)) continue;
+    if (tag === 'script' && /\bsrc=/i.test(attrs)) continue;
 
-    const endLine = findHtmlClosingTagLine(lines, i, tag);
-    const lineCount = endLine - startLine + 1;
+    let endLine = findHtmlClosingTagLine(lines, i, tag);
+    let lineCount = endLine - startLine + 1;
     if (lineCount < 2) continue;
 
-    covered.push([startLine, endLine]);
+    // If <head> wraps <style> or <script>, stop <head> before those children so they get extracted cleanly
+    if (tag === 'head') {
+      const firstEmbeddedIdx = lines.findIndex(
+        (l, idx) => idx > i && idx < endLine && /^\s*<(style|script)(?:\s|>)/i.test(l),
+      );
+      if (firstEmbeddedIdx !== -1) {
+        const headMetaEnd = firstEmbeddedIdx;
+        if (headMetaEnd - i >= 2) {
+          endLine = headMetaEnd;
+          lineCount = endLine - startLine + 1;
+        } else {
+          continue;
+        }
+      }
+    }
+
+    // If <main> or <div#id> wraps finer child landmarks or <script>/<style>, step into children instead of swallowing them
+    if (tag === 'main' || tag === 'div') {
+      const hasChildLandmarks = lines
+        .slice(i + 1, Math.max(i + 1, endLine - 1))
+        .some((l) => /^\s*<(section|article|form|template|script|style)(?:\s|>)/i.test(l));
+      if (hasChildLandmarks) continue;
+    }
+
+    // Inline <script>: parse inner JS/TS symbols and map line numbers back to HTML lines
+    if (tag === 'script') {
+      covered.push([startLine, endLine]);
+      const innerStartIdx = i + 1;
+      const innerEndIdx = endLine - 1;
+      if (innerEndIdx > innerStartIdx) {
+        const innerRawLines = lines.slice(innerStartIdx, innerEndIdx);
+        const dedentedInner = dedentLinesWithMinIndent(innerRawLines);
+        if (dedentedInner.trim()) {
+          const virtualFile: CodeFile = {
+            ...file,
+            language: 'javascript',
+            content: dedentedInner,
+            lineCount: innerRawLines.length,
+          };
+          const jsNodes = parseTsJsSymbols(virtualFile);
+          if (jsNodes.length > 0) {
+            const lineOffset = innerStartIdx;
+            for (const jn of jsNodes) {
+              const realStart = jn.startLine + lineOffset;
+              const realEnd = Math.min(endLine - 1, jn.endLine + lineOffset);
+              const realFull = lines.slice(realStart - 1, realEnd).join('\n');
+              nodes.push({
+                ...jn,
+                id: `${file.id}::${jn.name}@${realStart}`,
+                startLine: realStart,
+                endLine: realEnd,
+                lineCount: Math.max(1, realEnd - realStart + 1),
+                fullCode: realFull,
+                rawTokens: estimateTokens(realFull),
+                mapTokens: estimateTokens(`${file.path}:${realStart} ${jn.kind} ${jn.name}`),
+              });
+            }
+            continue;
+          }
+        }
+      }
+    }
+
+    if (!isCovered(startLine)) covered.push([startLine, endLine]);
     const labelSuffix = idMatch ? `#${idMatch[1]}` : classMatch ? `.${classMatch[1]}` : '';
     const name = `<${tag}${labelSuffix}>`;
     const kind: SymbolKind = tag === 'script' ? 'module' : tag === 'template' ? 'class' : 'type';
@@ -1803,7 +1906,7 @@ function parseHtmlSymbols(file: CodeFile): AstSymbolNode[] {
     const folded = Math.max(1, lineCount - 2);
     const skeletonCode =
       lineCount > 5
-        ? `${lines[i]}\n  <!-- ... ${folded} lines folded -->\n</${tag}>`
+        ? `${lines[i]}\n  <!-- ... ${folded} lines folded -->\n${lines[endLine - 1] ?? `</${tag}>`}`
         : fullCode;
 
     nodes.push(

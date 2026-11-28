@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.4.2`)
+# ContextSlice Studio (`v0.4.3`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -212,6 +212,10 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.4.3` (2026-11-28)
+- **Single-File Target Support (`ENOTDIR` Fix) & Direct Budgeted Single-File Slicing**: Updated MCP (`subPath`, `projectPath`, `expand_skeleton_cluster`) and CLI (`--root`, `--sub` / `--sub-path`) to detect `isFile()` cleanly without calling `readdirSync`. When targeting a single file with an empty query, ContextSlice returns a direct `mode="single-file-slice"` output within budget (complete file if within budget, or prioritized symbols/sections with folded skeletons when oversized).
+- **HTML Landmark & Inline `<script>` Extraction + Section Windowing**: Added structural parsing for `.html`/`.htm` files across Web UI, CLI, and MCP (`<head>`, `<style>`, `<header>`, `<nav>`, `<main>`, `<section>`, `<article>`, `<form>`, `<template>`, `<footer>`, `<div id="...">`) plus inline `<script>` JS/TS symbol extraction mapped accurately to HTML line numbers, alongside automatic local windowing for oversized `<style>` and markup sections (> 120 lines).
 
 #### `v0.4.2` (2026-11-28)
 - **TS/JS Class Field Arrow Function & Function Expression Extraction**: Extended TS/JS Tree-sitter `class_body` traversal (`public_field_definition`, `property_definition`, `field_definition`), CLI/MCP offline extractors, and Web AST parsing to capture class property arrow functions and function expressions (e.g., `text: TextRespond = (...) => { ... }`) as method-level symbols covering the full field range (type annotations + function body).
@@ -501,6 +505,10 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.4.3`（2026-11-28）
+- **支援單檔路徑切片（修復 `ENOTDIR` 錯誤）與空查詢預算內直出**：於 MCP（`subPath`、`projectPath`、`expand_skeleton_cluster`）與 CLI（`--root`、`--sub`／`--sub-path`）全面加入檔案型態判斷，徹底避免對單檔呼叫 `readdirSync`；當指定單一檔案且查詢為空時，於預算內直接回傳 `mode="single-file-slice"`（預算足夠則輸出完整檔案，超長則依優先序保留核心符號／區段並折疊骨架）。
+- **HTML 結構區段與內嵌 `<script>` 符號提取及局部視窗化**：網頁版、CLI 與 MCP 同步支援 `.html`/`.htm` 結構化區段（`<head>`、`<style>`、`<section>`、`<div id="...">` 等）與內嵌 `<script>` JS/TS 函式／常數提取並準確對應原始行號；對超過 120 行的 `<style>` 與大型 HTML 區段在關鍵字查詢時自動套用局部行號視窗避免超支預算。
 
 #### `v0.4.2`（2026-11-28）
 - **擴充 TS/JS 類別屬性函式（Class Field Arrow Function）提取**：於 TS/JS Tree-sitter `class_body`（涵蓋 `public_field_definition`、`property_definition`、`field_definition`）、CLI／MCP 離線狀態機及網頁版解析器同步支援類別欄位箭頭函式與函式運算式（如 `text: TextRespond = (...) => { ... }`），完整涵蓋型別標註與函式本體起訖行號並提取為方法層級符號。
