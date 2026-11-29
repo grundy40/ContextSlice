@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.4.4`)
+# ContextSlice Studio (`v0.4.5`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -213,6 +213,11 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 
 ### 8. Changelog
 
+#### `v0.4.5` (2026-11-29)
+- **Parser-Attributed Definition Strength (`def_strength="parsed" | "fenced"`)**: Separates symbols extracted by real code parsers (`def_strength="parsed"` via Tree-sitter WASM, language code parsers, and HTML inline `<script>` slicing) from symbols extracted out of documentation fenced code blocks (`def_strength="fenced"` via Markdown ```` ``` ````/`~~~` fences and HTML `<pre><code>` blocks), eliminating false definition ties without blacklisting file extensions.
+- **Shadowed-Doc Demotion & Solo-Doc Preservation**: When a queried symbol has at least one `parsed` definition in the repository, `fenced` doc definitions receive no definition boost (`0.9`/`0.405` mention damping) and are demoted to `<stub path="..." symbol="..." lines="..." def_strength="fenced" note="weak definition (fenced code in doc)"/>` inside `expand_skeleton_cluster` (excluded from `expanded` count). When a symbol exists *only* in `fenced` documentation blocks, it remains fully searchable, ranked (`1.5x`), and expandable (`expanded="1"`).
+- **Root & Node XML Telemetry**: Emits `version="0.4.5"` on both `<context_slice>` and `<skeleton_expansion>`, `def_strength="parsed" | "fenced"` on structural `<focal>` and `<skeleton>` nodes, and prevents duplicate `.md` module + fenced line output.
+
 #### `v0.4.4` (2026-11-29)
 - **Definition-vs-Mention Priority Weighting & Per-Token Intent Detection (`intent="symbol" | "text"`)**: Analyzes queries per token against identifier shape and an exact match in the parser-extracted structural symbol table (`symbolTableExact`), activating `intent="symbol"` only when a real parsed symbol matches (so ordinary English prose words like `"streaming"` never trigger false symbol mode). Under `intent="symbol"`, files defining matching symbols receive strong definition priority (`2.0x+`), `<focal>` protection, and priority during `autoExpand` / `expand_skeleton_cluster` (`Tier 1 -> Tier 2 -> Tier 3`), while mention-only docs/HTML windows stay compactly bounded (`intent` and `score` attributes emitted on output nodes).
 - **Per-Call `exclude` Glob Filtering (`exclude` / `--exclude`)**: Added `exclude?: string[]` to MCP (`get_context_slice`, `expand_skeleton_cluster`), CLI (`--exclude`, repeatable or comma-separated), and Web UI assembly, filtering matching files across corpus scans, file tree overviews, and expansion while recording `excluded='[...]'` on `<context_slice>`.
@@ -309,7 +314,7 @@ Released under the [MIT License](./LICENSE).
 > **專為 AI 程式開發打造之精準結構化切片與 1-Tool MCP 大腦外掛**  
 > 在 AI Agent 讀取大型專案前，ContextSlice 透過本地**結構解析（Structural Parsing）**建立依賴呼叫圖——空查詢或未命中時回傳精準防呆的**雙狀態目錄樹**，命中時僅輸出**目標完整程式碼與 1/2-Hop 關聯外框**，剩餘預算直接留白省錢、絕不硬塞無關檔案。
 
-🌐 **Language / 語言**: [English](#contextslice-studio-v044) · **繁體中文**
+🌐 **Language / 語言**: [English](#contextslice-studio-v045) · **繁體中文**
 
 ---
 
@@ -510,6 +515,11 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.4.5`（2026-11-29）
+- **解析來源定義強度標記（`def_strength="parsed" | "fenced"`）**：於建構符號表時依解析器來源區分定義強度——真實程式碼解析器（Tree-sitter WASM、多語言結構解析器與 HTML 內嵌 `<script>`）提取的符號標記為 `def_strength="parsed"`；從 Markdown 圍欄程式碼區塊（```` ``` ```` / `~~~`）或 HTML `<pre><code>` 文件範例提取的符號標記為 `def_strength="fenced"`，在不硬排除副檔名的前提下徹底解決文件假定義問題。
+- **有真定義時讓位、僅存在於文件時照常檢索展開**：當符號同時存在 `parsed` 真定義與 `fenced` 文件範例時，僅 `parsed` 享有定義者加權與 `<focal>` 保護，`fenced` 改以提及層級降權（不加權並維持緊湊視窗），且於 `expand_skeleton_cluster` 降為 `<stub path="..." symbol="..." lines="..." def_strength="fenced" note="weak definition (fenced code in doc)"/>`、不計入 `expanded` 數量；若某符號**僅**存在於文件程式碼區塊中，仍可正常命中、展開為 `<focal>` 並計入 `expanded="1"`。
+- **XML Schema 強化與去重複輸出**：`<context_slice>` 與 `<skeleton_expansion>` 根節點統一輸出 `version="0.4.5"`，結構化 `<focal>`／`<skeleton>` 同步標註 `def_strength` 屬性，並防止 `.md` 檔案同時輸出 `module` 與 fenced 區塊造成行號重複。
 
 #### `v0.4.4`（2026-11-29）
 - **定義優先於提及（Definition-vs-Mention）權重與逐詞意圖偵測（`intent="symbol" | "text"`）**：對查詢字串進行保留大小寫的逐詞分析，僅當 token 同時符合識別字格式且**精確命中解析器提取出的符號表（`symbolTableExact`）**時才判定為符號模式（避免自然語言中的普通英文單字如 `"streaming"` 誤觸發）；在 `intent="symbol"` 下，實際定義該符號的程式碼檔案享有 `2.0x+` 強加權、`<focal>` 名額保護與 `autoExpand` / `expand_skeleton_cluster`（`Tier 1 -> Tier 2 -> Tier 3`）優先權，僅於敘述中提及符號的文件或 HTML 區段則維持緊湊視窗並抑制搶佔額度（同步輸出 `intent` 與 `score` 屬性）。

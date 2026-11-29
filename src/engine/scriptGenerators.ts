@@ -491,7 +491,7 @@ function buildRepositoryFileTree(fileEntries, maxTokens = 1800) {
   }
   return out;
 }
-const DOC_EXT_RE = /\.(md|mdx|rst|adoc|asciidoc)$/i;
+const DOC_EXT_RE = /\.(md|mdx|markdown|rst|adoc|asciidoc)$/i;
 const DOC_PATH_RE = /(^|\/)(docs?|documentation|wiki|guides?)\/|(^|\/)(README|CHANGELOG|HISTORY|CONTRIBUTING|CHANGES|RELEASES|MIGRATION|UPGRADING|AUTHORS|NOTICE|LICENSE)([^/]*)$/i;
 const TEST_PATH_RE = /(^|\/)(tests?|__tests__|spec|specs|testing|fixtures?|benchmarks?|examples?|samples?)\/|(\.|_)(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.[^/]+$/i;
 const SYNTAX_NOISE_WORDS = new Set([
@@ -720,7 +720,9 @@ function extractHtmlBlocks(code, fileName, extractJsBlocksFn) {
               startLine: realStart,
               endLine: realEnd,
               full: realFull,
-              skeleton: realSkel
+              skeleton: realSkel,
+              defStrength: 'parsed',
+              parserMode: 'html-script-slicer'
             });
           }
 
@@ -746,7 +748,9 @@ function extractHtmlBlocks(code, fileName, extractJsBlocksFn) {
                   startLine: cStart,
                   endLine: cEnd,
                   full: cFull,
-                  skeleton: cSkel
+                  skeleton: cSkel,
+                  defStrength: 'parsed',
+                  parserMode: 'html-script-slicer'
                 });
               }
             }
@@ -775,7 +779,8 @@ function extractHtmlBlocks(code, fileName, extractJsBlocksFn) {
         startLine,
         endLine,
         full,
-        skeleton: buildHtmlSectionSkeleton(lines, i, endIdx, 'script')
+        skeleton: buildHtmlSectionSkeleton(lines, i, endIdx, 'script'),
+        parserMode: 'html-script-slicer'
       });
     }
     i = endIdx;
@@ -835,8 +840,164 @@ function extractHtmlBlocks(code, fileName, extractJsBlocksFn) {
     i = endIdx;
   }
 
+  // Pass 3: Extract embedded code blocks from multi-line <pre> / <pre><code> doc blocks as defStrength='fenced'
+  const preOpenRe = /^([ \t]*)<pre(?:\s+([^>]*))?>/i;
+  for (let i = 0; i < lines.length; i++) {
+    const startLine = i + 1;
+    if (isInRanges(rawTagRanges, startLine)) continue;
+    const pm = lines[i].match(preOpenRe);
+    if (!pm) continue;
+    const endIdx = findHtmlTagCloseIdx(lines, i, 'pre');
+    const endLine = endIdx + 1;
+    if (endLine - startLine + 1 < 2) continue;
+
+    const blockText = lines.slice(i, endLine).join('\n');
+    const langMatch = blockText.match(/\bclass=["'][^"']*\b(?:language|lang)-([A-Za-z0-9_+.-]+)/i);
+    const mappedExt = mapFenceTagToExt(langMatch ? langMatch[1] : '', blockText);
+    if (!mappedExt) {
+      i = endIdx;
+      continue;
+    }
+
+    const rawInnerLines = lines.slice(i, endLine).map((ln, idx) => {
+      let s = ln;
+      if (idx === 0) s = s.replace(/^.*<pre[^>]*>(?:\s*<code[^>]*>)?/i, '');
+      if (idx === endLine - startLine) s = s.replace(/(?:<\/code>\s*)?<\/pre>.*$/i, '');
+      return s
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'");
+    });
+    const dedentedInner = dedentHtmlInnerLines(rawInnerLines);
+    if (dedentedInner.trim() && typeof extractJsBlocksFn === 'function') {
+      const innerBlocks = (extractJsBlocksFn(dedentedInner, mappedExt) || []).filter((b) => b.kind !== 'module');
+      for (const jb of innerBlocks) {
+        const realStart = i + jb.startLine;
+        const realEnd = Math.min(endLine, i + jb.endLine);
+        const realFull = lines.slice(realStart - 1, realEnd).join('\n');
+        const realLinesCount = Math.max(1, realEnd - realStart + 1);
+        blocks.push({
+          ...jb,
+          startLine: realStart,
+          endLine: realEnd,
+          full: realFull,
+          skeleton: realLinesCount <= 4 ? realFull : jb.skeleton,
+          defStrength: 'fenced',
+          parserMode: 'html-code-fenced'
+        });
+      }
+    }
+    i = endIdx;
+  }
+
   blocks.sort((a, b) => a.startLine - b.startLine);
   return blocks;
+}
+
+const SKIP_FENCE_TAGS = new Set([
+  'json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'xml', 'properties',
+  'text', 'txt', 'plain', 'plaintext', 'markdown', 'md', 'mdx', 'diff', 'patch', 'console',
+  'terminal', 'mermaid', 'csv', 'tsv', 'env', 'http', 'graphql', 'gql', 'css', 'scss', 'less', 'html'
+]);
+
+function mapFenceTagToExt(rawTag, innerCode) {
+  const tag = String(rawTag || '').trim().toLowerCase();
+  if (tag && SKIP_FENCE_TAGS.has(tag)) return null;
+  if (tag === 'ts' || tag === 'typescript' || tag === 'mts' || tag === 'cts') return '.ts';
+  if (tag === 'tsx') return '.tsx';
+  if (tag === 'js' || tag === 'javascript' || tag === 'mjs' || tag === 'cjs') return '.js';
+  if (tag === 'jsx') return '.jsx';
+  if (tag === 'py' || tag === 'python' || tag === 'python3' || tag === 'pyw') return '.py';
+  if (tag === 'go' || tag === 'golang') return '.go';
+  if (tag === 'rs' || tag === 'rust') return '.rs';
+  if (tag === 'java') return '.java';
+  if (tag === 'kt' || tag === 'kts' || tag === 'kotlin') return '.kt';
+  if (tag === 'cs' || tag === 'csharp' || tag === 'c#') return '.cs';
+  if (tag === 'cpp' || tag === 'c++' || tag === 'cc' || tag === 'cxx' || tag === 'hpp') return '.cpp';
+  if (tag === 'c' || tag === 'h') return '.c';
+  if (tag === 'bash' || tag === 'sh' || tag === 'shell' || tag === 'zsh') return '.sh';
+  if (tag) return '.' + tag;
+
+  // Untagged fence: infer conservatively
+  const inner = String(innerCode || '');
+  if (/^\s*(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(/m.test(inner)) return '.py';
+  if (/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+[A-Za-z_]/m.test(inner)) return '.rs';
+  if (/^\s*func\s+(?:\([^)]+\)\s+)?[A-Za-z_]/m.test(inner)) return '.go';
+  return '.ts';
+}
+
+function extractMarkdownFencedBlocks(code, fileName, parseCodeFn) {
+  const normalized = String(code || '').replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const fencedBlocks = [];
+  const openRe = /^[ \t]{0,3}(\x60{3,}|~{3,})([A-Za-z0-9_+.-]*)/;
+
+  let i = 0;
+  while (i < lines.length) {
+    const om = lines[i].match(openRe);
+    if (!om) {
+      i++;
+      continue;
+    }
+    const fenceChar = om[1][0];
+    const fenceLen = om[1].length;
+    const rawTag = om[2] || '';
+    const closeRe = new RegExp('^[ \\t]{0,3}' + fenceChar + '{' + fenceLen + ',}\\s*$');
+    let closeIdx = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (closeRe.test(lines[j])) {
+        closeIdx = j;
+        break;
+      }
+    }
+    if (closeIdx === -1) {
+      i++;
+      continue;
+    }
+
+    const innerStartIdx = i + 1;
+    const innerRawLines = lines.slice(innerStartIdx, closeIdx);
+    const dedentedInner = dedentHtmlInnerLines(innerRawLines);
+    const mappedExt = mapFenceTagToExt(rawTag, dedentedInner);
+    if (mappedExt && dedentedInner.trim() && typeof parseCodeFn === 'function') {
+      const innerBlocks = (parseCodeFn(dedentedInner, mappedExt, 'fenced' + mappedExt) || []).filter((b) => b.kind !== 'module');
+      for (const ib of innerBlocks) {
+        const realStart = innerStartIdx + ib.startLine;
+        const realEnd = Math.min(closeIdx, innerStartIdx + ib.endLine);
+        const realFull = lines.slice(realStart - 1, realEnd).join('\n');
+        const realLinesCount = Math.max(1, realEnd - realStart + 1);
+        fencedBlocks.push({
+          ...ib,
+          startLine: realStart,
+          endLine: realEnd,
+          full: realFull,
+          skeleton: realLinesCount <= 4 ? realFull : ib.skeleton,
+          defStrength: 'fenced',
+          parserMode: 'markdown-fenced'
+        });
+      }
+    }
+    i = closeIdx + 1;
+  }
+
+  const baseName = String(fileName || 'doc.md').split('/').pop() || 'doc.md';
+  const modSkeleton = lines.length > 25
+    ? lines.slice(0, 20).join('\n') + '\n/* ... ' + (lines.length - 20) + ' lines folded ... */'
+    : normalized;
+  const moduleBlock = {
+    name: baseName,
+    kind: 'module',
+    exported: true,
+    startLine: 1,
+    endLine: Math.max(1, lines.length),
+    full: normalized,
+    skeleton: modSkeleton,
+    parserMode: 'markdown-doc'
+  };
+
+  return [...fencedBlocks, moduleBlock].sort((a, b) => a.startLine - b.startLine);
 }
 
 function sliceSingleFileWindow(content, maxTokens) {
@@ -1417,23 +1578,49 @@ function extractBlockSymbolNames(b) {
 
 function buildSymbolRegistry(blocks, controlWords) {
   const symbolTableExact = new Set();
+  const symbolBestStrength = new Map();
+  const symbolDefsByName = new Map();
   const defSymbolsByFile = new Map();
+  const parsedDefSymbolsByFile = new Map();
+
   for (const b of blocks || []) {
     if (!isStructuralDefBlock(b)) continue;
     const names = extractBlockSymbolNames(b);
     if (names.length === 0) continue;
+    const strength = b.defStrength === 'fenced' ? 'fenced' : 'parsed';
+
     let fileSet = defSymbolsByFile.get(b.filePath);
     if (!fileSet) {
       fileSet = new Set();
       defSymbolsByFile.set(b.filePath, fileSet);
     }
+    let parsedSet = parsedDefSymbolsByFile.get(b.filePath);
+    if (strength === 'parsed' && !parsedSet) {
+      parsedSet = new Set();
+      parsedDefSymbolsByFile.set(b.filePath, parsedSet);
+    }
+
     for (const n of names) {
       if (!n || controlWords.has(n)) continue;
       symbolTableExact.add(n);
       fileSet.add(n);
+      if (strength === 'parsed' && parsedSet) {
+        parsedSet.add(n);
+        symbolBestStrength.set(n, 'parsed');
+      } else if (!symbolBestStrength.has(n)) {
+        symbolBestStrength.set(n, 'fenced');
+      }
+      if (!symbolDefsByName.has(n)) symbolDefsByName.set(n, []);
+      symbolDefsByName.get(n).push({
+        filePath: b.filePath,
+        startLine: b.startLine,
+        endLine: b.endLine,
+        strength,
+        name: n
+      });
     }
   }
-  return { symbolTableExact, defSymbolsByFile };
+  return { symbolTableExact, symbolBestStrength, symbolDefsByName, defSymbolsByFile, parsedDefSymbolsByFile };
 }
 
 function detectQueryIntent(rawQuery, symbolTableExact, controlWords) {
@@ -1690,13 +1877,16 @@ function assembleContextSliceXml(opts) {
     }
     for (const ent of selectedSf) {
       const it = ent.item;
+      const defStrengthAttr = isStructuralDefBlock(it)
+        ? ' def_strength="' + (it.defStrength === 'fenced' ? 'fenced' : 'parsed') + '"'
+        : '';
       if (ent.tier === 'full') {
         const parserAttr = includeParserAttr && it.parserMode ? ' parser="' + escapeXmlAttr(it.parserMode) + '"' : '';
-        outSf.push('    <focal symbol="' + escapeXmlAttr(it.name) + '" lines="' + it.startLine + '-' + it.endLine + '"' + parserAttr + '>');
+        outSf.push('    <focal symbol="' + escapeXmlAttr(it.name) + '" lines="' + it.startLine + '-' + it.endLine + '"' + parserAttr + defStrengthAttr + '>');
         outSf.push(it.full);
         outSf.push('    </focal>');
       } else {
-        outSf.push('    <skeleton symbol="' + escapeXmlAttr(it.name) + '" lines="' + it.startLine + '-' + it.endLine + '">');
+        outSf.push('    <skeleton symbol="' + escapeXmlAttr(it.name) + '" lines="' + it.startLine + '-' + it.endLine + '"' + defStrengthAttr + '>');
         outSf.push(it.skeleton);
         outSf.push('    </skeleton>');
       }
@@ -1707,16 +1897,30 @@ function assembleContextSliceXml(opts) {
   }
 
   const roleIntents = getQueryRoleIntents(rawQuery);
-  const { symbolTableExact, defSymbolsByFile } = buildSymbolRegistry(blocks, controlWords);
+  const { symbolTableExact, symbolBestStrength, defSymbolsByFile, parsedDefSymbolsByFile } = buildSymbolRegistry(blocks, controlWords);
   const { intent, matchedSymbolTokensExact } = detectQueryIntent(rawQuery, symbolTableExact, controlWords);
 
   const fileHasDefinerMap = new Map();
+  let repoHasAnyParsedDef = false;
   let repoHasAnyQueriedDef = false;
   if (intent === 'symbol') {
+    for (const parsedSet of parsedDefSymbolsByFile.values()) {
+      if ([...matchedSymbolTokensExact].some((tok) => parsedSet.has(tok))) {
+        repoHasAnyParsedDef = true;
+        break;
+      }
+    }
     for (const [fp, defSet] of defSymbolsByFile.entries()) {
-      const hasDef = [...matchedSymbolTokensExact].some((tok) => defSet.has(tok));
-      fileHasDefinerMap.set(fp, hasDef);
-      if (hasDef) repoHasAnyQueriedDef = true;
+      const hasEffective = [...matchedSymbolTokensExact].some((tok) => {
+        if (!defSet.has(tok)) return false;
+        if (symbolBestStrength.get(tok) === 'parsed') {
+          const pSet = parsedDefSymbolsByFile.get(fp);
+          return Boolean(pSet && pSet.has(tok));
+        }
+        return true; // solo fenced symbol (no parsed definer anywhere in repo)
+      });
+      fileHasDefinerMap.set(fp, hasEffective);
+      if (hasEffective) repoHasAnyQueriedDef = true;
     }
   }
 
@@ -1730,10 +1934,21 @@ function assembleContextSliceXml(opts) {
     const isHtmlExt = HTML_EXT_RE.test(rel);
     const isHtmlSection = isHtmlExt && String(b.name || '').startsWith('<');
     const defNames = extractBlockSymbolNames(b);
-    const exactDefMatches = intent === 'symbol'
-      ? defNames.filter((dn) => matchedSymbolTokensExact.has(dn)).length
-      : 0;
-    const isBlockDefiner = exactDefMatches > 0;
+    const matchedDefNames = intent === 'symbol'
+      ? defNames.filter((dn) => matchedSymbolTokensExact.has(dn))
+      : [];
+    const strength = b.defStrength === 'fenced' ? 'fenced' : 'parsed';
+    const isParsedDefiner = matchedDefNames.length > 0 && strength === 'parsed';
+    const unshadowedFenced =
+      matchedDefNames.length > 0 &&
+      strength === 'fenced' &&
+      matchedDefNames.some((dn) => symbolBestStrength.get(dn) !== 'parsed');
+    const isShadowedFenced = matchedDefNames.length > 0 && strength === 'fenced' && !unshadowedFenced;
+    const isEffectiveDefiner = isParsedDefiner || unshadowedFenced;
+    const exactDefMatches = isParsedDefiner
+      ? matchedDefNames.length
+      : matchedDefNames.filter((dn) => symbolBestStrength.get(dn) !== 'parsed').length;
+    const isBlockDefiner = isEffectiveDefiner;
     const isFileDefiner = Boolean(fileHasDefinerMap.get(rel));
     const isMentionOnlyBlock = intent === 'symbol' && repoHasAnyQueriedDef && !isFileDefiner;
 
@@ -1772,6 +1987,8 @@ function assembleContextSliceXml(opts) {
       isDocExt,
       exactDefMatches,
       isBlockDefiner,
+      isEffectiveDefiner,
+      isShadowedFenced,
       isFileDefiner,
       rawTk,
       skelTk
@@ -1821,8 +2038,8 @@ function assembleContextSliceXml(opts) {
 
     if (score > 0) {
       if (intent === 'symbol') {
-        if (b.role === 'doc' && !roleIntents.wantsDocs && !b.isBlockDefiner) score *= 0.12;
-        else if (b.role === 'test' && !roleIntents.wantsTests && !b.isBlockDefiner) score *= 0.22;
+        if (b.role === 'doc' && !roleIntents.wantsDocs && !b.isEffectiveDefiner) score *= 0.12;
+        else if (b.role === 'test' && !roleIntents.wantsTests && !b.isEffectiveDefiner) score *= 0.22;
         else if (b.role === 'source') score *= 1.25;
       } else {
         // Natural language / prose queries keep doc ranking intact
@@ -1835,12 +2052,19 @@ function assembleContextSliceXml(opts) {
     return { ...b, score, matchedTerms };
   });
 
-  const hasDefinerMatches = intent === 'symbol' && baseScored.some((b) => b.isBlockDefiner && b.score > 0);
+  const hasDefinerMatches = intent === 'symbol' && baseScored.some((b) => b.isEffectiveDefiner && b.score > 0);
   const scored = baseScored.map((b) => {
     let score = b.score;
     if (score > 0 && intent === 'symbol') {
-      if (b.isBlockDefiner) {
-        score *= (2.0 + 0.25 * Math.min(2, Math.max(0, b.exactDefMatches - 1)));
+      if (b.isEffectiveDefiner) {
+        if (b.defStrength === 'fenced' && b.role === 'doc' && !roleIntents.wantsDocs && repoHasAnyParsedDef) {
+          score *= 1.0;
+        }
+        const strengthMul = b.defStrength === 'fenced' ? 1.5 : 2.0;
+        score *= (strengthMul + 0.25 * Math.min(2, Math.max(0, b.exactDefMatches - 1)));
+      } else if (b.isShadowedFenced) {
+        // Shadowed fenced doc symbol: no definition boost; gentle mention damping
+        score *= hasDefinerMatches ? 0.405 : 0.9;
       } else if (b.isFileDefiner) {
         score *= 1.15;
       } else if (hasDefinerMatches) {
@@ -1853,7 +2077,7 @@ function assembleContextSliceXml(opts) {
   const definerFiles = new Set();
   if (hasDefinerMatches) {
     for (const b of scored) {
-      if (b.isBlockDefiner && b.score > 0) definerFiles.add(b.filePath);
+      if (b.isEffectiveDefiner && b.score > 0) definerFiles.add(b.filePath);
     }
   }
   const hasDefinerFiles = intent === 'symbol' && definerFiles.size > 0;
@@ -1913,11 +2137,11 @@ function assembleContextSliceXml(opts) {
   for (let i = 0; i < scored.length; i++) {
     if (scored[i].score <= 0) continue;
     if (hasDefinerFiles && !definerFiles.has(scored[i].filePath)) continue;
-    if (hasSourceMatches && scored[i].role !== 'source' && !scored[i].isBlockDefiner) continue;
+    if (hasSourceMatches && scored[i].role !== 'source' && !scored[i].isEffectiveDefiner) continue;
     eligibleIndices.push(i);
   }
   const eligibleDefinerIndices = hasDefinerFiles
-    ? eligibleIndices.filter((i) => scored[i].isBlockDefiner)
+    ? eligibleIndices.filter((i) => scored[i].isEffectiveDefiner)
     : [];
   const focalPool = eligibleDefinerIndices.length > 0 ? eligibleDefinerIndices : eligibleIndices;
 
@@ -2119,7 +2343,11 @@ function assembleContextSliceXml(opts) {
     const key = item.filePath + ':' + item.startLine;
     const win = configWindowByKey.get(key);
     const hdrCost = getHeaderReserve(item);
-    const allowFocalDoc = intent === 'text' || !hasSourceMatches;
+    const allowFocalDoc = intent === 'text' || !hasSourceMatches || item.isEffectiveDefiner;
+
+    if (item.isDocExt && item.kind === 'module' && intent === 'symbol' && (selectedByFile.get(item.filePath) || []).some((e) => e.item.kind !== 'module')) {
+      continue;
+    }
 
     if (isFocal && (item.rawTk <= remaining || remaining === budget) && (item.role !== 'doc' || allowFocalDoc)) {
       remaining = Math.max(0, remaining - item.rawTk);
@@ -2349,7 +2577,15 @@ function assembleContextSliceXml(opts) {
       continue;
     }
 
-    const rawEntries = (selectedByFile.get(fp) || []).slice().sort((a, b) => a.item.startLine - b.item.startLine);
+    const rawEntries0 = (selectedByFile.get(fp) || []).slice().sort((a, b) => a.item.startLine - b.item.startLine);
+    const hasNonModuleFull = rawEntries0.some((e) => e.tier === 'full' && e.item.kind !== 'module');
+    const hasNonModuleAny = hasNonModuleFull || rawEntries0.some((e) => e.tier !== 'full' && e.item.kind !== 'module');
+    const hasModuleFull = rawEntries0.some((e) => e.tier === 'full' && e.item.kind === 'module');
+    const rawEntries = (intent === 'symbol' && hasNonModuleAny)
+      ? rawEntries0.filter((e) => e.item.kind !== 'module')
+      : (intent === 'text' && hasModuleFull)
+        ? rawEntries0.filter((e) => e.item.kind === 'module')
+        : rawEntries0;
     const fullClasses = rawEntries.filter((e) => e.tier === 'full' && e.item.kind === 'class').map((e) => e.item);
     const structuralPyClasses = /\.pyw?$/i.test(fp)
       ? rawEntries.filter((e) => e.item.kind === 'class').map((e) => e.item)
@@ -2384,11 +2620,14 @@ function assembleContextSliceXml(opts) {
     for (const ent of entries) {
       const it = ent.item;
       const scoreAttr = ' score="' + Number(it.score || 0).toFixed(1) + '"';
+      const defStrengthAttr = isStructuralDefBlock(it)
+        ? ' def_strength="' + (it.defStrength === 'fenced' ? 'fenced' : 'parsed') + '"'
+        : '';
       if (ent.tier === 'full') {
         const linesAttr = ent.win ? formatShownLines(ent.win.ranges) : (it.startLine + '-' + it.endLine);
         const parserAttr = includeParserAttr && it.parserMode ? ' parser="' + escapeXmlAttr(it.parserMode) + '"' : '';
         const autoAttr = ent.autoExpanded ? ' autoExpanded="true"' : '';
-        out.push('    <focal symbol="' + escapeXmlAttr(it.name) + '" lines="' + linesAttr + '"' + parserAttr + autoAttr + scoreAttr + '>');
+        out.push('    <focal symbol="' + escapeXmlAttr(it.name) + '" lines="' + linesAttr + '"' + parserAttr + defStrengthAttr + autoAttr + scoreAttr + '>');
         out.push(ent.win ? ent.win.windowedCode : it.full);
         out.push('    </focal>');
       } else {
@@ -2403,7 +2642,7 @@ function assembleContextSliceXml(opts) {
         }
         const hopAttr = (ent.hop !== null && ent.hop !== undefined) ? ' hop="' + ent.hop + '"' : '';
         const skelLinesAttr = ent.win ? formatShownLines(ent.win.ranges) : (it.startLine + '-' + it.endLine);
-        out.push('    <skeleton symbol="' + escapeXmlAttr(it.name) + '" lines="' + skelLinesAttr + '"' + hopAttr + scoreAttr + '>');
+        out.push('    <skeleton symbol="' + escapeXmlAttr(it.name) + '" lines="' + skelLinesAttr + '"' + hopAttr + defStrengthAttr + scoreAttr + '>');
         out.push(skelBody);
         out.push('    </skeleton>');
       }
@@ -2779,8 +3018,19 @@ function findBraceEnd(lines, startIdx) {
 
 function extractBlocks(code, ext, fileName) {
   const e = (ext || '').toLowerCase();
+  const targetName = fileName || ('file' + e);
+  const extOrName = e ? ('file' + e) : targetName;
+  if (DOC_EXT_RE.test(extOrName)) {
+    return extractMarkdownFencedBlocks(code, targetName, extractBlocks);
+  }
+  if (PLAIN_TEXT_CONFIG_EXT_RE.test(extOrName)) {
+    const cfgLines = code.split('\\n');
+    const name = path.basename(targetName);
+    const skeleton = cfgLines.length > 25 ? cfgLines.slice(0, 20).join('\\n') + \`\\n/* ... \${cfgLines.length - 20} lines folded ... */\` : code;
+    return cfgLines.length > 0 ? [{ name, kind: 'module', startLine: 1, endLine: cfgLines.length, full: code, skeleton }] : [];
+  }
   if (e === '.html' || e === '.htm' || e === '.xhtml') {
-    const htmlBlocks = extractHtmlBlocks(code, fileName, (innerCode) => extractBlocks(innerCode, '.js', fileName));
+    const htmlBlocks = extractHtmlBlocks(code, fileName, (innerCode, innerExt) => extractBlocks(innerCode, innerExt || '.js', 'inline' + (innerExt || '.js')));
     if (htmlBlocks && htmlBlocks.length > 0) return htmlBlocks;
   }
   const lines = code.split('\\n');
@@ -2912,6 +3162,11 @@ function extractBlocks(code, ext, fileName) {
     const full = code;
     const skeleton = lines.length > 25 ? lines.slice(0, 20).join('\\n') + \`\\n/* ... \${lines.length - 20} lines folded ... */\` : full;
     blocks.push({ name, kind: 'module', startLine: 1, endLine: lines.length, full, skeleton });
+  }
+  for (const b of blocks) {
+    if (b.kind !== 'module' && !String(b.name || '').startsWith('<') && !b.defStrength) {
+      b.defStrength = 'parsed';
+    }
   }
   return blocks;
 }
@@ -3372,7 +3627,7 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
           }
         }
       }
-      blocks.push({ name, kind, startLine, endLine, full, skeleton });
+      blocks.push({ name, kind, startLine, endLine, full, skeleton, defStrength: 'parsed' });
     }
 
     // Extract TS/JS class field arrow functions & function expressions inside class_body
@@ -3455,7 +3710,7 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
                 }
               }
             }
-            blocks.push({ name: rawFieldName, kind: 'method', startLine, endLine, full, skeleton });
+            blocks.push({ name: rawFieldName, kind: 'method', startLine, endLine, full, skeleton, defStrength: 'parsed' });
           }
           continue;
         }
@@ -3509,8 +3764,21 @@ function findBraceEnd(lines, startIdx) {
 // 支援 Go, Rust, Java, Kotlin, C#, C++, Python, HTML, TS/JS 之多語言區塊提取器 (Offline Fallback)
 function extractBlocks(code, ext, fileName) {
   const e = (ext || '').toLowerCase();
+  const targetName = fileName || ('file' + e);
+  const extOrName = e ? ('file' + e) : targetName;
+  if (DOC_EXT_RE.test(extOrName)) {
+    return extractMarkdownFencedBlocks(code, targetName, extractBlocks);
+  }
+  if (PLAIN_TEXT_CONFIG_EXT_RE.test(extOrName)) {
+    const cfgLines = code.split('\\n');
+    const name = path.basename(targetName);
+    const skeleton = cfgLines.length > 25
+      ? cfgLines.slice(0, 20).join('\\n') + \`\\n/* ... \${cfgLines.length - 20} lines folded ... */\`
+      : code;
+    return cfgLines.length > 0 ? [{ name, kind: 'module', startLine: 1, endLine: cfgLines.length, full: code, skeleton }] : [];
+  }
   if (e === '.html' || e === '.htm' || e === '.xhtml') {
-    const htmlBlocks = extractHtmlBlocks(code, fileName, (innerCode) => extractBlocks(innerCode, '.js', fileName));
+    const htmlBlocks = extractHtmlBlocks(code, fileName, (innerCode, innerExt) => extractBlocks(innerCode, innerExt || '.js', 'inline' + (innerExt || '.js')));
     if (htmlBlocks && htmlBlocks.length > 0) return htmlBlocks;
   }
   const lines = code.split('\\n');
@@ -3665,6 +3933,11 @@ function extractBlocks(code, ext, fileName) {
       : full;
     blocks.push({ name, kind: 'module', startLine: 1, endLine: lines.length, full, skeleton });
   }
+  for (const b of blocks) {
+    if (b.kind !== 'module' && !String(b.name || '').startsWith('<') && !b.defStrength) {
+      b.defStrength = 'parsed';
+    }
+  }
 
   return blocks;
 }
@@ -3784,7 +4057,7 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
       const ext = path.extname(f);
       const tsBlocks = skipHdrFtr ? null : await extractBlocksWithTreeSitter(raw, ext, rel);
       if (tsBlocks && tsBlocks.length > 0) {
-        const extraConsts = extractTopLevelConstants(raw, ext, tsBlocks);
+        const extraConsts = extractTopLevelConstants(raw, ext, tsBlocks).map((c) => ({ ...c, defStrength: 'parsed' }));
         items = extraConsts.length > 0 ? [...tsBlocks, ...extraConsts].sort((a, b) => a.startLine - b.startLine) : tsBlocks;
         parserMode = 'tree-sitter-wasm';
       } else {
@@ -3810,7 +4083,8 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
         ...b,
         filePath: rel,
         rel,
-        parserMode,
+        parserMode: b.parserMode || parserMode,
+        defStrength: b.defStrength || (b.kind !== 'module' && !String(b.name || '').startsWith('<') ? 'parsed' : undefined),
         lineCount: Math.max(1, b.endLine - b.startLine + 1),
         rawTk: estimateTokens(b.full),
         skelTk: estimateTokens(b.skeleton)
@@ -3881,29 +4155,54 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
       const bRelLower = String(b.rel || '').toLowerCase();
       const role = classifyFileRole(b.rel);
       const rolePri = role === 'source' ? 0 : role === 'test' ? 1 : 2;
+      const strength = b.defStrength === 'fenced' ? 'fenced' : 'parsed';
 
       if (isDef) {
+        const exactTokens = wantedLower.filter((w) => bNamesLower.includes(w));
         const exactCaseHit = wantedRaw.some((w) => bNames.includes(w));
-        const exactFoldHit = wantedLower.some((w) => bNamesLower.includes(w));
-        if (exactCaseHit || exactFoldHit) {
-          tier1Matches.push({ b, exactCase: exactCaseHit, rolePri });
+        if (exactTokens.length > 0) {
+          tier1Matches.push({ b, exactCase: exactCaseHit, rolePri, strength, matchedTokens: exactTokens });
           continue;
         }
-        if (wantedLower.some((w) => bNamesLower.some((bn) => bn.includes(w)))) {
-          tier2Matches.push({ b, exactCase: false, rolePri });
+        const subTokens = wantedLower.filter((w) => bNamesLower.some((bn) => bn.includes(w)));
+        if (subTokens.length > 0) {
+          tier2Matches.push({ b, exactCase: false, rolePri, strength, matchedTokens: subTokens });
           continue;
         }
       }
-      if (wantedLower.some((w) => bNameLower.includes(w) || bRelLower.includes(w))) {
-        tier3Matches.push({ b, exactCase: false, rolePri });
+      const fallbackTokens = wantedLower.filter((w) => bNameLower.includes(w) || bRelLower.includes(w));
+      if (fallbackTokens.length > 0) {
+        tier3Matches.push({ b, exactCase: false, rolePri, strength: 'fenced', matchedTokens: fallbackTokens });
       }
     }
 
-    let matchedPool = tier1Matches.length > 0 ? tier1Matches : (tier2Matches.length > 0 ? tier2Matches : tier3Matches);
-    if (tier1Matches.length > 0 && tier1Matches.some((m) => m.rolePri === 0)) {
-      matchedPool = tier1Matches.filter((m) => m.rolePri === 0);
+    const rawPool = tier1Matches.length > 0 ? tier1Matches : (tier2Matches.length > 0 ? tier2Matches : tier3Matches);
+    const parsedMatchedTokens = new Set();
+    const sourceRoleMatchedTokens = new Set();
+    for (const m of rawPool) {
+      if (m.strength === 'parsed') {
+        for (const tok of m.matchedTokens) {
+          parsedMatchedTokens.add(tok);
+          if (m.rolePri === 0) sourceRoleMatchedTokens.add(tok);
+        }
+      }
     }
-    matchedPool.sort((a, b) =>
+
+    const activePool = [];
+    const demotedFencedEntries = [];
+    for (const m of rawPool) {
+      if (m.strength === 'fenced' && m.matchedTokens.every((tok) => parsedMatchedTokens.has(tok))) {
+        demotedFencedEntries.push(m);
+        continue;
+      }
+      if (m.strength === 'parsed' && m.rolePri !== 0 && m.matchedTokens.every((tok) => sourceRoleMatchedTokens.has(tok))) {
+        continue;
+      }
+      activePool.push(m);
+    }
+
+    activePool.sort((a, b) =>
+      (a.strength === b.strength ? 0 : a.strength === 'parsed' ? -1 : 1) ||
       (a.exactCase === b.exactCase ? 0 : a.exactCase ? -1 : 1) ||
       a.rolePri - b.rolePri ||
       a.b.startLine - b.b.startLine
@@ -3916,7 +4215,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
     const fullStart1EndLine = new Map();
     const coveredRangesByFile = new Map();
     let expandedCount = 0;
-    for (const entry of matchedPool) {
+    for (const entry of activePool) {
       const b = entry.b;
       if (used + b.rawTk <= budget) {
         used += b.rawTk;
@@ -3933,6 +4232,13 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
           fullStart1EndLine.set(b.rel, Math.max(fullStart1EndLine.get(b.rel) || 0, b.endLine));
         }
       }
+    }
+
+    const demotedByFile = new Map();
+    for (const dm of demotedFencedEntries) {
+      const rel = dm.b.rel;
+      if (!demotedByFile.has(rel)) demotedByFile.set(rel, []);
+      demotedByFile.get(rel).push(dm.b);
     }
 
     const sections = [];
@@ -3960,9 +4266,16 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
         sections.push('    </file_header>');
       }
       for (const it of items) {
-        sections.push(\`    <focal symbol="\${escapeXmlAttr(it.name)}" lines="\${it.startLine}-\${it.endLine}" source="expand_skeleton_cluster">\`);
+        const defStrengthAttr = isStructuralDefBlock(it)
+          ? \` def_strength="\${it.defStrength === 'fenced' ? 'fenced' : 'parsed'}"\`
+          : '';
+        sections.push(\`    <focal symbol="\${escapeXmlAttr(it.name)}" lines="\${it.startLine}-\${it.endLine}"\${defStrengthAttr} source="expand_skeleton_cluster">\`);
         sections.push(it.full);
         sections.push('    </focal>');
+      }
+      const fileDemoted = demotedByFile.get(rel) || [];
+      for (const db of fileDemoted) {
+        sections.push(\`    <stub path="\${escapeXmlAttr(rel)}" symbol="\${escapeXmlAttr(db.name)}" lines="\${db.startLine}-\${db.endLine}" def_strength="fenced" note="weak definition (fenced code in doc)"/>\`);
       }
       if (uncoveredFooter.length > 0) {
         sections.push(\`    <file_footer lines="\${uncoveredFooter[0].startLine}-\${uncoveredFooter[uncoveredFooter.length - 1].endLine}">\`);
@@ -3972,7 +4285,17 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
       sections.push('  </file>');
     }
 
-    return \`<skeleton_expansion root="\${escapeXmlAttr(root)}" subPath="\${escapeXmlAttr(subPath || '')}"\${excludedAttr} expanded="\${expandedCount}" used="\${used}">\\n\${sections.join('\\n')}\\n</skeleton_expansion>\`;
+    for (const [rel, demotedBlocks] of demotedByFile.entries()) {
+      if (expandedFilesSet.has(rel)) continue;
+      const totalLines = lineCountMap.get(rel) || 0;
+      sections.push(\`  <file path="\${escapeXmlAttr(rel)}" total_lines="\${totalLines}" shown_lines="1-1">\`);
+      for (const db of demotedBlocks) {
+        sections.push(\`    <stub path="\${escapeXmlAttr(rel)}" symbol="\${escapeXmlAttr(db.name)}" lines="\${db.startLine}-\${db.endLine}" def_strength="fenced" note="weak definition (fenced code in doc)"/>\`);
+      }
+      sections.push('  </file>');
+    }
+
+    return \`<skeleton_expansion version="${SCRIPT_VERSION}" root="\${escapeXmlAttr(root)}" subPath="\${escapeXmlAttr(subPath || '')}"\${excludedAttr} expanded="\${expandedCount}" used="\${used}">\\n\${sections.join('\\n')}\\n</skeleton_expansion>\`;
   } catch (err) {
     return \`Error: \${err.message}\`;
   }

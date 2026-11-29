@@ -1,6 +1,7 @@
 import {
   AstSymbolNode,
   CodeFile,
+  DefStrength,
   DependencyEdge,
   FileImport,
   ParsedWorkspace,
@@ -1408,6 +1409,7 @@ function makeAstNode(params: {
   skeletonCode: string;
   docComment: string;
   shortName?: string;
+  defStrength?: DefStrength;
 }): AstSymbolNode {
   const {
     file,
@@ -1421,6 +1423,7 @@ function makeAstNode(params: {
     skeletonCode,
     docComment,
     shortName,
+    defStrength,
   } = params;
   return {
     id: `${file.id}::${name}@${startLine}`,
@@ -1440,6 +1443,7 @@ function makeAstNode(params: {
     mapTokens: estimateTokens(`${file.path}:${startLine} ${kind} ${name}`),
     docComment,
     referencedIdentifiers: extractIdentifiers(fullCode, shortName ?? name),
+    defStrength: defStrength ?? (kind === 'module' ? undefined : 'parsed'),
   };
 }
 
@@ -1899,6 +1903,7 @@ function parseHtmlSymbols(file: CodeFile): AstSymbolNode[] {
                 fullCode: realFull,
                 rawTokens: estimateTokens(realFull),
                 mapTokens: estimateTokens(`${file.path}:${realStart} ${jn.kind} ${jn.name}`),
+                defStrength: 'parsed',
               });
             }
             continue;
@@ -1933,6 +1938,67 @@ function parseHtmlSymbols(file: CodeFile): AstSymbolNode[] {
       }),
     );
   }
+
+  // Pass 2: Extract embedded code examples from multi-line <pre> / <pre><code> doc blocks as defStrength='fenced'
+  const preOpenRe = /^([ \t]*)<pre(?:\s+([^>]*))?>/i;
+  for (let i = 0; i < lines.length; i++) {
+    const startLine = i + 1;
+    if (isCovered(startLine)) continue;
+    const pm = lines[i].match(preOpenRe);
+    if (!pm) continue;
+    const endLine = findHtmlClosingTagLine(lines, i, 'pre');
+    if (endLine - startLine + 1 < 2) continue;
+
+    const blockText = lines.slice(i, endLine).join('\n');
+    const langMatch = blockText.match(/\bclass=["'][^"']*\b(?:language|lang)-([A-Za-z0-9_+.-]+)/i);
+    const fenceLang = mapFenceTagToLanguage(langMatch ? langMatch[1] : '', blockText);
+    if (!fenceLang) {
+      i = endLine - 1;
+      continue;
+    }
+
+    // Strip opening <pre...><code...> and closing </code></pre> wrappers while keeping exact line alignment
+    const rawInnerLines = lines.slice(i, endLine).map((ln, idx) => {
+      let s = ln;
+      if (idx === 0) s = s.replace(/^.*<pre[^>]*>(?:\s*<code[^>]*>)?/i, '');
+      if (idx === endLine - startLine) s = s.replace(/(?:<\/code>\s*)?<\/pre>.*$/i, '');
+      return s
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'");
+    });
+    const dedentedInner = dedentLinesWithMinIndent(rawInnerLines);
+    if (dedentedInner.trim()) {
+      const virtualFile: CodeFile = {
+        ...file,
+        language: fenceLang,
+        content: dedentedInner,
+        lineCount: rawInnerLines.length,
+      };
+      const innerNodes = extractCodeNodesForLanguage(virtualFile).filter((n) => n.kind !== 'module');
+      for (const node of innerNodes) {
+        const realStart = i + node.startLine;
+        const realEnd = Math.min(endLine, i + node.endLine);
+        const realFull = lines.slice(realStart - 1, realEnd).join('\n');
+        nodes.push({
+          ...node,
+          id: `${file.id}::${node.name}@${realStart}`,
+          startLine: realStart,
+          endLine: realEnd,
+          lineCount: Math.max(1, realEnd - realStart + 1),
+          fullCode: realFull,
+          rawTokens: estimateTokens(realFull),
+          mapTokens: estimateTokens(`${file.path}:${realStart} ${node.kind} ${node.name}`),
+          defStrength: 'fenced',
+        });
+      }
+    }
+    i = endLine - 1;
+  }
+
+  nodes.sort((a, b) => a.startLine - b.startLine);
   return nodes;
 }
 
@@ -2437,6 +2503,144 @@ function resolveImportPath(fromPath: string, spec: string, allFiles: CodeFile[])
   return null;
 }
 
+const DOC_FILE_EXT_RE = /\.(md|mdx|markdown|rst|adoc|asciidoc)$/i;
+const CONFIG_FILE_EXT_RE = /\.(json|jsonc|json5|yaml|yml|toml|ini|cfg|conf|xml|properties|txt)$/i;
+const SKIP_FENCE_TAGS = new Set([
+  'json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'xml', 'properties',
+  'text', 'txt', 'plain', 'plaintext', 'markdown', 'md', 'mdx', 'diff', 'patch', 'console',
+  'terminal', 'mermaid', 'csv', 'tsv', 'env', 'http', 'graphql', 'gql', 'css', 'scss', 'less', 'html',
+]);
+
+function mapFenceTagToLanguage(rawTag: string, innerCode: string): SupportedLanguage | null {
+  const tag = rawTag.trim().toLowerCase();
+  if (tag && SKIP_FENCE_TAGS.has(tag)) return null;
+  if (tag === 'ts' || tag === 'typescript' || tag === 'tsx' || tag === 'mts' || tag === 'cts') return 'typescript';
+  if (tag === 'js' || tag === 'javascript' || tag === 'jsx' || tag === 'mjs' || tag === 'cjs') return 'javascript';
+  if (tag === 'py' || tag === 'python' || tag === 'python3' || tag === 'pyw') return 'python';
+  if (tag === 'go' || tag === 'golang') return 'go';
+  if (tag === 'rs' || tag === 'rust') return 'rust';
+  if (tag === 'java' || tag === 'kt' || tag === 'kts' || tag === 'kotlin') return 'java';
+  if (tag === 'cs' || tag === 'csharp' || tag === 'c#') return 'csharp';
+  if (tag === 'cpp' || tag === 'c++' || tag === 'cc' || tag === 'cxx' || tag === 'hpp') return 'cpp';
+  if (tag === 'c' || tag === 'h') return 'c';
+  if (tag === 'swift') return 'swift';
+  if (tag === 'php') return 'php';
+  if (tag === 'rb' || tag === 'ruby') return 'ruby';
+  if (tag === 'sql') return 'sql';
+  if (tag === 'bash' || tag === 'sh' || tag === 'shell' || tag === 'zsh') return 'other';
+  if (tag) return 'other';
+
+  // Untagged fence: infer code language conservatively
+  if (/^\s*(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(/m.test(innerCode)) return 'python';
+  if (/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+[A-Za-z_]/m.test(innerCode)) return 'rust';
+  if (/^\s*func\s+(?:\([^)]+\)\s+)?[A-Za-z_]/m.test(innerCode)) return 'go';
+  return 'typescript';
+}
+
+function extractCodeNodesForLanguage(file: CodeFile): AstSymbolNode[] {
+  if (file.language === 'typescript' || file.language === 'javascript') return parseTsJsSymbols(file);
+  if (file.language === 'python') return parsePythonSymbols(file);
+  if (file.language === 'go') return parseGoSymbols(file);
+  if (file.language === 'c' || file.language === 'cpp') return parseCCppSymbols(file);
+  if (file.language === 'swift') return parseSwiftSymbols(file);
+  if (file.language === 'php') return parsePhpSymbols(file);
+  if (file.language === 'html') return parseHtmlSymbols(file);
+  if (file.language === 'css') return parseCssSymbols(file);
+  if (file.language === 'rust') return parseRustSymbols(file);
+  if (file.language === 'java' || file.language === 'csharp') return parseJavaKotlinCSharpSymbols(file);
+  if (file.language === 'ruby') return parseRubySymbols(file);
+  if (file.language === 'sql') return parseSqlSymbols(file);
+  return parseGenericSymbols(file);
+}
+
+function parseMarkdownDocNodes(file: CodeFile): AstSymbolNode[] {
+  const lines = file.content.replace(/\r\n/g, '\n').split('\n');
+  const fencedNodes: AstSymbolNode[] = [];
+  const openRe = /^[ \t]{0,3}(`{3,}|~{3,})([A-Za-z0-9_+.-]*)/;
+
+  let i = 0;
+  while (i < lines.length) {
+    const om = lines[i].match(openRe);
+    if (!om) {
+      i++;
+      continue;
+    }
+    const fenceChar = om[1][0];
+    const fenceLen = om[1].length;
+    const rawTag = om[2] ?? '';
+    const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+    let closeIdx = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (closeRe.test(lines[j])) {
+        closeIdx = j;
+        break;
+      }
+    }
+    if (closeIdx === -1) {
+      i++;
+      continue;
+    }
+
+    const innerStartIdx = i + 1;
+    const innerRawLines = lines.slice(innerStartIdx, closeIdx);
+    const dedentedInner = dedentLinesWithMinIndent(innerRawLines);
+    const lang = mapFenceTagToLanguage(rawTag, dedentedInner);
+    if (lang && dedentedInner.trim()) {
+      const virtualFile: CodeFile = {
+        ...file,
+        language: lang,
+        content: dedentedInner,
+        lineCount: innerRawLines.length,
+      };
+      const extracted = extractCodeNodesForLanguage(virtualFile).filter((n) => n.kind !== 'module');
+      for (const node of extracted) {
+        const realStart = innerStartIdx + node.startLine;
+        const realEnd = Math.min(closeIdx, innerStartIdx + node.endLine);
+        const realFull = lines.slice(realStart - 1, realEnd).join('\n');
+        fencedNodes.push({
+          ...node,
+          id: `${file.id}::${node.name}@${realStart}`,
+          startLine: realStart,
+          endLine: realEnd,
+          lineCount: Math.max(1, realEnd - realStart + 1),
+          fullCode: realFull,
+          rawTokens: estimateTokens(realFull),
+          mapTokens: estimateTokens(`${file.path}:${realStart} ${node.kind} ${node.name}`),
+          defStrength: 'fenced',
+        });
+      }
+    }
+    i = closeIdx + 1;
+  }
+
+  // Always include the whole-document module node so natural-language queries & doc windowing still work
+  const previewSkeleton =
+    lines.length > 16
+      ? `${lines.slice(0, 8).join('\n')}\n// ... ${lines.length - 8} lines folded`
+      : file.content;
+  const moduleNode: AstSymbolNode = {
+    id: `${file.id}::module@1`,
+    fileId: file.id,
+    filePath: file.path,
+    name: file.path.split('/').pop() ?? file.path,
+    qualifiedName: file.path,
+    kind: 'module',
+    exported: true,
+    startLine: 1,
+    endLine: file.lineCount,
+    lineCount: file.lineCount,
+    fullCode: file.content,
+    skeletonCode: previewSkeleton,
+    rawTokens: file.rawTokens,
+    skeletonTokens: estimateTokens(previewSkeleton),
+    mapTokens: estimateTokens(`${file.path} (${file.lineCount} lines)`),
+    docComment: '',
+    referencedIdentifiers: extractIdentifiers(file.content, ''),
+  };
+
+  return [...fencedNodes, moduleNode].sort((a, b) => a.startLine - b.startLine);
+}
+
 export function parseWorkspaceFiles(
   rawFiles: Array<{ path: string; content: string }>,
 ): ParsedWorkspace {
@@ -2460,7 +2664,13 @@ export function parseWorkspaceFiles(
 
   for (const file of files) {
     let extracted: AstSymbolNode[] = [];
-    if (file.language === 'typescript' || file.language === 'javascript') {
+    if (DOC_FILE_EXT_RE.test(file.path)) {
+      fileImports[file.id] = [];
+      extracted = parseMarkdownDocNodes(file);
+    } else if (CONFIG_FILE_EXT_RE.test(file.path)) {
+      fileImports[file.id] = [];
+      extracted = [];
+    } else if (file.language === 'typescript' || file.language === 'javascript') {
       fileImports[file.id] = parseTsJsImports(file.content).map((imp) => ({
         ...imp,
         resolvedFileId: resolveImportPath(file.path, imp.rawSpecifier, files),
@@ -2484,26 +2694,16 @@ export function parseWorkspaceFiles(
     } else if (file.language === 'html') {
       fileImports[file.id] = parseHtmlImports(file.path, file.content, files);
       extracted = parseHtmlSymbols(file);
-    } else if (file.language === 'css') {
-      fileImports[file.id] = [];
-      extracted = parseCssSymbols(file);
-    } else if (file.language === 'rust') {
-      fileImports[file.id] = [];
-      extracted = parseRustSymbols(file);
-    } else if (file.language === 'java' || file.language === 'csharp') {
-      fileImports[file.id] = [];
-      extracted = parseJavaKotlinCSharpSymbols(file);
-    } else if (file.language === 'ruby') {
-      fileImports[file.id] = [];
-      extracted = parseRubySymbols(file);
-    } else if (file.language === 'sql') {
-      fileImports[file.id] = [];
-      extracted = parseSqlSymbols(file);
     } else {
-      // Unknown language: try the generic declaration slicer, then fall back to a
-      // whole-file module node below if nothing recognizable is found.
       fileImports[file.id] = [];
-      extracted = parseGenericSymbols(file);
+      extracted = extractCodeNodesForLanguage(file);
+    }
+
+    // Tag all structural non-module nodes from real code parsers as 'parsed' unless already marked 'fenced'
+    for (const node of extracted) {
+      if (node.kind !== 'module' && !node.defStrength) {
+        node.defStrength = 'parsed';
+      }
     }
 
     // Fallback: if a file has no extracted top-level symbols, represent the file itself as a module node

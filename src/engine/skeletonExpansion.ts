@@ -83,7 +83,8 @@ export function detectHighComplexityClusters(
           p.node.name.startsWith(`${node.name}.`),
       );
     const isDocOrTest =
-      /\.(md|mdx|rst|adoc|txt)$/i.test(node.filePath) ||
+      node.defStrength === 'fenced' ||
+      /\.(md|mdx|markdown|rst|adoc|txt)$/i.test(node.filePath) ||
       /(?:^|\/)(?:docs?|documentation|tests?|__tests__|spec)(?:\/|$)/i.test(node.filePath);
 
     const isPeripheralHop = hopDistance === null || hopDistance >= 2;

@@ -28,7 +28,7 @@ function containsCJK(text: string): boolean {
 }
 
 const PLAIN_TEXT_CONFIG_EXT_RE = /\.(json|jsonc|json5|yaml|yml|toml|ini|cfg|conf|xml|properties|txt)$/i;
-const DOC_EXT_RE = /\.(md|mdx|rst|adoc|asciidoc)$/i;
+const DOC_EXT_RE = /\.(md|mdx|markdown|rst|adoc|asciidoc)$/i;
 const DOC_PATH_RE =
   /(^|\/)(docs?|documentation|wiki|guides?)\/|(^|\/)(README|CHANGELOG|HISTORY|CONTRIBUTING|CHANGES|RELEASES|MIGRATION|UPGRADING|AUTHORS|NOTICE|LICENSE)([^/]*)$/i;
 const TEST_PATH_RE =
@@ -444,27 +444,68 @@ function extractNodeSymbolNames(n: AstSymbolNode): string[] {
   return out;
 }
 
+interface WebSymbolDefEntry {
+  fileId: string;
+  filePath: string;
+  startLine: number;
+  endLine: number;
+  strength: 'parsed' | 'fenced';
+  name: string;
+}
+
 function buildWebSymbolRegistry(nodes: AstSymbolNode[]): {
   symbolTableExact: Set<string>;
+  symbolBestStrength: Map<string, 'parsed' | 'fenced'>;
+  symbolDefsByName: Map<string, WebSymbolDefEntry[]>;
   defSymbolsByFileId: Map<string, Set<string>>;
+  parsedDefSymbolsByFileId: Map<string, Set<string>>;
 } {
   const symbolTableExact = new Set<string>();
+  const symbolBestStrength = new Map<string, 'parsed' | 'fenced'>();
+  const symbolDefsByName = new Map<string, WebSymbolDefEntry[]>();
   const defSymbolsByFileId = new Map<string, Set<string>>();
+  const parsedDefSymbolsByFileId = new Map<string, Set<string>>();
+
   for (const n of nodes) {
     if (!isStructuralDefNode(n)) continue;
     const names = extractNodeSymbolNames(n);
     if (names.length === 0) continue;
+    const strength: 'parsed' | 'fenced' = n.defStrength === 'fenced' ? 'fenced' : 'parsed';
     let fileSet = defSymbolsByFileId.get(n.fileId);
     if (!fileSet) {
       fileSet = new Set<string>();
       defSymbolsByFileId.set(n.fileId, fileSet);
     }
+    let parsedFileSet = parsedDefSymbolsByFileId.get(n.fileId);
+    if (strength === 'parsed' && !parsedFileSet) {
+      parsedFileSet = new Set<string>();
+      parsedDefSymbolsByFileId.set(n.fileId, parsedFileSet);
+    }
     for (const name of names) {
       symbolTableExact.add(name);
       fileSet.add(name);
+      if (parsedFileSet) parsedFileSet.add(name);
+      const prev = symbolBestStrength.get(name);
+      if (prev !== 'parsed') symbolBestStrength.set(name, strength);
+      const arr = symbolDefsByName.get(name) ?? [];
+      arr.push({
+        fileId: n.fileId,
+        filePath: n.filePath,
+        startLine: n.startLine,
+        endLine: n.endLine,
+        strength,
+        name: n.name,
+      });
+      symbolDefsByName.set(name, arr);
     }
   }
-  return { symbolTableExact, defSymbolsByFileId };
+  return {
+    symbolTableExact,
+    symbolBestStrength,
+    symbolDefsByName,
+    defSymbolsByFileId,
+    parsedDefSymbolsByFileId,
+  };
 }
 
 function detectWebQueryIntent(
@@ -1011,34 +1052,64 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   const queryTerms = expandQueryTerms(query);
   const roleIntents = getQueryRoleIntents(query);
-  const { symbolTableExact, defSymbolsByFileId } = buildWebSymbolRegistry(nodes);
+  const { symbolTableExact, symbolBestStrength, defSymbolsByFileId, parsedDefSymbolsByFileId } =
+    buildWebSymbolRegistry(nodes);
   const { intent, matchedSymbolTokensExact } = detectWebQueryIntent(query, symbolTableExact);
 
-  const fileHasDefinerMap = new Map<string, boolean>();
+  const fileHasParsedDefMap = new Map<string, boolean>();
+  const fileHasEffectiveDefMap = new Map<string, boolean>();
+  let repoHasAnyParsedDef = false;
   let repoHasAnyQueriedDef = false;
   if (intent === 'symbol') {
+    for (const [fId, parsedSet] of parsedDefSymbolsByFileId.entries()) {
+      const hasParsedDef = [...matchedSymbolTokensExact].some((tok) => parsedSet.has(tok));
+      fileHasParsedDefMap.set(fId, hasParsedDef);
+      if (hasParsedDef) repoHasAnyParsedDef = true;
+    }
     for (const [fId, defSet] of defSymbolsByFileId.entries()) {
-      const hasDef = [...matchedSymbolTokensExact].some((tok) => defSet.has(tok));
-      fileHasDefinerMap.set(fId, hasDef);
-      if (hasDef) repoHasAnyQueriedDef = true;
+      const hasEffective = [...matchedSymbolTokensExact].some((tok) => {
+        if (!defSet.has(tok)) return false;
+        if (symbolBestStrength.get(tok) === 'parsed') {
+          return Boolean(parsedDefSymbolsByFileId.get(fId)?.has(tok));
+        }
+        return true; // solo fenced symbol (no parsed definer anywhere in repo)
+      });
+      fileHasEffectiveDefMap.set(fId, hasEffective);
+      if (hasEffective) repoHasAnyQueriedDef = true;
     }
   }
 
-  const isNodeDefinerMap = new Map<string, boolean>();
+  const isNodeEffectiveDefMap = new Map<string, boolean>();
+  const isNodeParsedDefMap = new Map<string, boolean>();
+  const isNodeShadowedFencedMap = new Map<string, boolean>();
   const exactDefMatchesMap = new Map<string, number>();
   for (const node of nodes) {
     const defNames = extractNodeSymbolNames(node);
-    const exactMatches = intent === 'symbol'
-      ? defNames.filter((dn) => matchedSymbolTokensExact.has(dn)).length
-      : 0;
-    exactDefMatchesMap.set(node.id, exactMatches);
-    isNodeDefinerMap.set(node.id, exactMatches > 0);
+    const matchedNames = intent === 'symbol'
+      ? defNames.filter((dn) => matchedSymbolTokensExact.has(dn))
+      : [];
+    const strength: 'parsed' | 'fenced' = node.defStrength === 'fenced' ? 'fenced' : 'parsed';
+    const isParsedDef = matchedNames.length > 0 && strength === 'parsed';
+    const unshadowedFenced =
+      matchedNames.length > 0 &&
+      strength === 'fenced' &&
+      matchedNames.some((dn) => symbolBestStrength.get(dn) !== 'parsed');
+    const isShadowedFenced = matchedNames.length > 0 && strength === 'fenced' && !unshadowedFenced;
+    const isEffective = isParsedDef || unshadowedFenced;
+    const effectiveExactCount = isParsedDef
+      ? matchedNames.length
+      : matchedNames.filter((dn) => symbolBestStrength.get(dn) !== 'parsed').length;
+
+    exactDefMatchesMap.set(node.id, effectiveExactCount);
+    isNodeParsedDefMap.set(node.id, isParsedDef);
+    isNodeShadowedFencedMap.set(node.id, isShadowedFenced);
+    isNodeEffectiveDefMap.set(node.id, isEffective);
   }
 
   // Precompute ±40-line local windows for >200-line plain-text config files & compact windows for Markdown/doc/mention-only files
   const configWindowByNodeId = new Map<string, ConfigWindowSlice>();
   for (const node of nodes) {
-    const isFileDefiner = Boolean(fileHasDefinerMap.get(node.fileId));
+    const isFileDefiner = Boolean(fileHasEffectiveDefMap.get(node.fileId));
     const isMentionOnly = intent === 'symbol' && repoHasAnyQueriedDef && !isFileDefiner;
     const isHtmlOrDoc = DOC_EXT_RE.test(node.filePath) || /\.(html?|xhtml)$/i.test(node.filePath);
     if (node.kind === 'module') {
@@ -1060,7 +1131,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   const getEffectiveRawTokens = (node: AstSymbolNode) =>
     configWindowByNodeId.get(node.id)?.tokens ?? node.rawTokens;
   const getEffectiveSkelTokens = (node: AstSymbolNode) =>
-    DOC_EXT_RE.test(node.filePath) || Boolean(configWindowByNodeId.get(node.id) && intent === 'symbol' && repoHasAnyQueriedDef && !fileHasDefinerMap.get(node.fileId))
+    DOC_EXT_RE.test(node.filePath) || Boolean(configWindowByNodeId.get(node.id) && intent === 'symbol' && repoHasAnyQueriedDef && !fileHasEffectiveDefMap.get(node.fileId))
       ? Math.min(node.skeletonTokens, configWindowByNodeId.get(node.id)?.tokens ?? node.skeletonTokens)
       : node.skeletonTokens;
 
@@ -1072,18 +1143,29 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     matchedTermsById.set(node.id, countNodeMatchedTerms(node, queryTerms));
   }
 
-  const hasAnyDefinerMatch = intent === 'symbol' && nodes.some((n) => isNodeDefinerMap.get(n.id) && (baseScores.get(n.id) ?? 0) > 0);
+  const hasAnyDefinerMatch =
+    intent === 'symbol' && nodes.some((n) => isNodeEffectiveDefMap.get(n.id) && (baseScores.get(n.id) ?? 0) > 0);
   const scores = new Map<string, number>();
   const definerFileIds = new Set<string>();
   for (const node of nodes) {
     let sc = baseScores.get(node.id) ?? 0;
     if (sc > 0 && intent === 'symbol') {
-      const isDef = Boolean(isNodeDefinerMap.get(node.id));
+      const isEffDef = Boolean(isNodeEffectiveDefMap.get(node.id));
+      const isShadowedFenced = Boolean(isNodeShadowedFencedMap.get(node.id));
       const exactCnt = exactDefMatchesMap.get(node.id) ?? 0;
-      const isFileDef = Boolean(fileHasDefinerMap.get(node.fileId));
-      if (isDef) {
-        sc *= 2.0 + 0.25 * Math.min(2, Math.max(0, exactCnt - 1));
+      const isFileDef = Boolean(fileHasEffectiveDefMap.get(node.fileId));
+      const role = classifyFileRole(node.filePath);
+      if (isEffDef) {
+        // Restore doc discount for solo fenced definitions (when no parsed definition exists in repo)
+        if (node.defStrength === 'fenced' && role === 'doc' && !roleIntents.wantsDocs && !repoHasAnyParsedDef) {
+          sc = sc / 0.12;
+        }
+        const strengthMul = node.defStrength === 'fenced' ? 1.5 : 2.0;
+        sc *= strengthMul + 0.25 * Math.min(2, Math.max(0, exactCnt - 1));
         definerFileIds.add(node.fileId);
+      } else if (isShadowedFenced) {
+        // Shadowed fenced doc symbol: no definition boost; gentle mention damping
+        sc *= hasAnyDefinerMatch ? 0.405 : 0.9;
       } else if (isFileDef) {
         sc *= 1.15;
       } else if (hasAnyDefinerMatch) {
@@ -1115,7 +1197,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         id: n.id,
         score: scores.get(n.id) ?? 0,
         role: classifyFileRole(n.filePath),
-        isDef: Boolean(isNodeDefinerMap.get(n.id)),
+        isDef: Boolean(isNodeEffectiveDefMap.get(n.id)),
       }))
       .filter((r) => r.score > 0)
       .sort((a, b) => b.score - a.score);
@@ -1296,8 +1378,8 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     if (parA !== parB) return parA - parB;
 
     if (hasDefinerFiles) {
-      const defA = isNodeDefinerMap.get(a.id) ? 0 : definerFileIds.has(a.fileId) ? 1 : 2;
-      const defB = isNodeDefinerMap.get(b.id) ? 0 : definerFileIds.has(b.fileId) ? 1 : 2;
+      const defA = isNodeEffectiveDefMap.get(a.id) ? 0 : definerFileIds.has(a.fileId) ? 1 : 2;
+      const defB = isNodeEffectiveDefMap.get(b.id) ? 0 : definerFileIds.has(b.fileId) ? 1 : 2;
       if (defA !== defB) return defA - defB;
     }
 
@@ -1762,8 +1844,22 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       continue;
     }
 
-    const fileFulls = fullBlocks.filter((p) => p.node.fileId === fileId);
-    const rawFileSkels = skeletonBlocks.filter((p) => p.node.fileId === fileId);
+    const rawFileFulls = fullBlocks.filter((p) => p.node.fileId === fileId);
+    const rawFileSkels0 = skeletonBlocks.filter((p) => p.node.fileId === fileId);
+    // Prevent duplicate lines in .md/doc files when both fenced symbol nodes and whole-file module exist
+    const hasNonModuleFull = rawFileFulls.some((p) => p.node.kind !== 'module');
+    const hasNonModuleAny = hasNonModuleFull || rawFileSkels0.some((p) => p.node.kind !== 'module');
+    const hasModuleFull = rawFileFulls.some((p) => p.node.kind === 'module');
+    const fileFulls = intent === 'symbol' && hasNonModuleFull
+      ? rawFileFulls.filter((p) => p.node.kind !== 'module')
+      : intent === 'text' && hasModuleFull
+        ? rawFileFulls.filter((p) => p.node.kind === 'module')
+        : rawFileFulls;
+    const rawFileSkels = (intent === 'symbol' && hasNonModuleAny)
+      ? rawFileSkels0.filter((p) => p.node.kind !== 'module')
+      : (intent === 'text' && hasModuleFull)
+        ? rawFileSkels0.filter((p) => p.node.kind === 'module')
+        : rawFileSkels0;
     const fullClasses = fileFulls.filter((p) => p.node.kind === 'class').map((p) => p.node);
     const structuralClasses = [...fileFulls, ...rawFileSkels]
       .filter((p) => p.node.kind === 'class' && (p.tier === 'full' || file.language === 'python' || !p.node.skeletonCode.includes('lines folded */ }')))
@@ -1815,6 +1911,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       const p = entry.plan;
       const win = configWindowByNodeId.get(p.node.id);
       const scoreAttr = ` score="${p.relevanceScore.toFixed(1)}"`;
+      const defStrengthAttr = isStructuralDefNode(p.node)
+        ? ` def_strength="${p.node.defStrength === 'fenced' ? 'fenced' : 'parsed'}"`
+        : '';
       if (entry.kind === 'skeleton') {
         let skelBody = win ? win.windowedCode : p.node.skeletonCode;
         if (!win && p.node.kind === 'class' && file.language === 'python') {
@@ -1835,7 +1934,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         }
         const skelLinesAttr = win ? formatShownLines(win.ranges) : `${p.node.startLine}-${p.node.endLine}`;
         packetSections.push(
-          `    <skeleton symbol="${escapeXmlAttr(p.node.name)}" lines="${skelLinesAttr}" note="${escapeXmlAttr(p.reason)}"${scoreAttr}>`,
+          `    <skeleton symbol="${escapeXmlAttr(p.node.name)}" lines="${skelLinesAttr}"${defStrengthAttr} note="${escapeXmlAttr(p.reason)}"${scoreAttr}>`,
         );
         packetSections.push(skelBody);
         packetSections.push('    </skeleton>');
@@ -1843,7 +1942,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         const tag = p.autoExpanded ? ' autoExpanded="true"' : '';
         const linesAttr = win ? formatShownLines(win.ranges) : `${p.node.startLine}-${p.node.endLine}`;
         packetSections.push(
-          `    <focal symbol="${escapeXmlAttr(p.node.name)}" lines="${linesAttr}"${tag}${scoreAttr}>`,
+          `    <focal symbol="${escapeXmlAttr(p.node.name)}" lines="${linesAttr}"${tag}${defStrengthAttr}${scoreAttr}>`,
         );
         packetSections.push(win ? win.windowedCode : p.node.fullCode);
         packetSections.push('    </focal>');

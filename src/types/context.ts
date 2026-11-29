@@ -25,6 +25,8 @@ export type SymbolKind =
   | 'const'
   | 'module';
 
+export type DefStrength = 'parsed' | 'fenced';
+
 export type NodeTier = 'full' | 'skeleton' | 'map' | 'excluded';
 export type OverrideMode = 'auto' | 'full' | 'skeleton' | 'exclude';
 export type WorkspaceView = 'graph' | 'dashboard' | 'diff';
@@ -64,6 +66,7 @@ export interface AstSymbolNode {
   mapTokens: number;
   docComment: string;
   referencedIdentifiers: string[];
+  defStrength?: DefStrength;
 }
 
 export interface DependencyEdge {
