@@ -178,6 +178,9 @@ function mergeLineRanges(ranges: Array<[number, number]>): Array<[number, number
 function formatShownLines(ranges: Array<[number, number]>): string {
   const merged = mergeLineRanges(ranges);
   if (merged.length === 0) return 'none';
+  if (merged.length > 15) {
+    return `${merged[0][0]}-${merged[merged.length - 1][1]} (sampled, ${merged.length} ranges)`;
+  }
   return merged.map(([s, e]) => (s === e ? String(s) : `${s}-${e}`)).join(', ');
 }
 

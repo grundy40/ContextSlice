@@ -6,6 +6,7 @@ const SCRIPT_VERSION = APP_VERSION.replace(/^v/, '');
 export interface GeneratorConfig {
   query: string;
   budgetTokens: number;
+  mcpBudgetTokens?: number;
   maxHops: 1 | 2;
   toolDir?: string;
 }
@@ -389,9 +390,32 @@ const ZH_CONVERSATIONAL_STOPWORDS_RE = /為什麼|为什么|怎麼樣|怎么样|
 
 function estimateTokens(str) {
   if (!str) return 0;
-  let cjk = 0;
-  for (let i = 0; i < str.length; i++) if (str.charCodeAt(i) >= 128) cjk++;
-  return Math.max(1, Math.round((str.length - cjk) / 2.1 + cjk * 1.6));
+  const text = String(str);
+  let tokens = 0;
+  const chunks = text.match(/[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[^\sA-Za-z0-9_]|\s+/g);
+  if (!chunks) return Math.ceil(text.length / 4);
+
+  for (const chunk of chunks) {
+    if (/^\s+$/.test(chunk)) {
+      tokens += chunk.includes('\n') ? 1.0 : 0.35;
+    } else if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(chunk)) {
+      if (chunk.length <= 4) {
+        tokens += 1;
+      } else {
+        tokens += Math.ceil(chunk.length / 2.5);
+      }
+    } else if (/^[0-9]+$/.test(chunk)) {
+      tokens += Math.max(1, Math.ceil(chunk.length / 2.5));
+    } else {
+      const codePoint = chunk.charCodeAt(0);
+      if (codePoint >= 128) {
+        tokens += 1.6;
+      } else {
+        tokens += 1.0;
+      }
+    }
+  }
+  return Math.max(1, Math.round(tokens));
 }
 
 function escapeXmlAttr(value) {
@@ -430,7 +454,62 @@ function mergeLineRanges(ranges) {
 function formatShownLines(ranges) {
   const merged = mergeLineRanges(ranges);
   if (merged.length === 0) return 'none';
+  if (merged.length > 15) {
+    return merged[0][0] + '-' + merged[merged.length - 1][1] + ' (sampled, ' + merged.length + ' ranges)';
+  }
   return merged.map((r) => (r[0] === r[1] ? String(r[0]) : r[0] + '-' + r[1])).join(', ');
+}
+
+function formatOutlineSignature(block) {
+  const raw = String((block && (block.full || block.skeleton)) || '');
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  let declIdx = 0;
+  while (declIdx < lines.length) {
+    const t = lines[declIdx].trim();
+    if (!t || t.startsWith('#') || t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('@')) {
+      declIdx++;
+      continue;
+    }
+    break;
+  }
+  if (declIdx >= lines.length) declIdx = 0;
+
+  let sigParts = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  const maxDeclScan = Math.min(lines.length, declIdx + 6);
+  for (let i = declIdx; i < maxDeclScan; i++) {
+    const line = lines[i];
+    const cleaned = line.replace(/\s+#\s*\.\.\..*$/, '').replace(/\s+\/\/\s*\.\.\..*$/, '').trim();
+    if (!cleaned) break;
+    sigParts.push(cleaned);
+    for (let k = 0; k < cleaned.length; k++) {
+      const ch = cleaned[k];
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    }
+    if (parenDepth <= 0 && bracketDepth <= 0 && (cleaned.endsWith(':') || cleaned.includes('{') || cleaned.includes('=>') || cleaned.endsWith(';'))) {
+      break;
+    }
+  }
+
+  let sig = sigParts.join(' ').replace(/\s+/g, ' ').trim();
+  const braceIdx = sig.indexOf('{');
+  if (braceIdx > 0 && !sig.startsWith('<')) {
+    sig = sig.slice(0, braceIdx).trimEnd() + ' { ... }';
+  }
+  if (!sig) sig = String(block.kind || 'symbol') + ' ' + String(block.name || '');
+  if (sig.length > 160) sig = sig.slice(0, 157) + '...';
+  return sig;
+}
+
+function finalizeContextSliceUsed(xmlText) {
+  if (!xmlText) return xmlText;
+  const normalized = xmlText.replace(' used="__USED__"', ' used="0"');
+  const tk = estimateTokens(normalized);
+  return xmlText.replace(' used="__USED__"', ' used="' + tk + '"');
 }
 
 function slicePlainTextConfigWindow(content, queryTerms) {
@@ -1000,9 +1079,9 @@ function extractMarkdownFencedBlocks(code, fileName, parseCodeFn) {
   return [...fencedBlocks, moduleBlock].sort((a, b) => a.startLine - b.startLine);
 }
 
-function sliceSingleFileWindow(content, maxTokens) {
+function sliceSingleFileWindow(content, maxTokens, lineOffset = 0) {
   const lines = String(content || '').replace(/\r\n/g, '\n').split('\n');
-  if (lines.length === 0) return { windowedCode: '', ranges: [[1, 1]], tokens: 0 };
+  if (lines.length === 0) return { windowedCode: '', ranges: [[lineOffset + 1, lineOffset + 1]], tokens: 0 };
   const headBudget = Math.max(120, Math.floor(maxTokens * 0.7));
   const tailBudget = Math.max(60, maxTokens - headBudget - 15);
   const headLines = [];
@@ -1030,15 +1109,15 @@ function sliceSingleFileWindow(content, maxTokens) {
   const ranges = [];
   if (headLines.length > 0) {
     parts.push(headLines.join('\n'));
-    ranges.push([1, headEnd]);
+    ranges.push([lineOffset + 1, lineOffset + headEnd]);
   }
   if (tailLines.length > 0 && tailStart > headEnd + 1) {
-    parts.push('<!-- ... lines ' + (headEnd + 1) + '-' + (tailStart - 1) + ' omitted to fit budget ... -->');
+    parts.push('// ... lines ' + (lineOffset + headEnd + 1) + '-' + (lineOffset + tailStart - 1) + ' omitted to fit budget ...');
     parts.push(tailLines.join('\n'));
-    ranges.push([tailStart, lines.length]);
+    ranges.push([lineOffset + tailStart, lineOffset + lines.length]);
   } else if (tailLines.length > 0) {
     parts.push(tailLines.join('\n'));
-    ranges.push([tailStart, lines.length]);
+    ranges.push([lineOffset + tailStart, lineOffset + lines.length]);
   }
   const windowedCode = parts.join('\n');
   return {
@@ -1725,6 +1804,7 @@ function assembleContextSliceXml(opts) {
     rawContentByFile = null,
     readFileByRel = null,
     excludeList = [],
+    maxInlineChars = 0,
     controlWords,
     maskFn
   } = opts;
@@ -1733,7 +1813,7 @@ function assembleContextSliceXml(opts) {
 
   if (!String(rawQuery || '').trim()) {
     if (!isSingleFile) {
-      const treeLines = buildRepositoryFileTree(fileEntries, 1800);
+      const treeLines = buildRepositoryFileTree(fileEntries, maxInlineChars > 0 ? Math.min(1800, Math.floor((maxInlineChars - 600) / 4)) : 1800);
       return [
         '<context_slice mode="file_tree_empty_query" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' total_files="' + fileEntries.length + '">',
         '  <note>Empty query received. Returning repository file tree overview; call context_slice again with specific symbol or file keywords to retrieve code.</note>',
@@ -1744,7 +1824,7 @@ function assembleContextSliceXml(opts) {
       ].join('\n');
     }
 
-    // Direct Single-File Slice Within Budget (Empty Query on a Single-File Target)
+    // Direct Single-File Slice Within Budget & Inline Limit (Empty Query on a Single-File Target)
     const fp = (fileEntries[0] && fileEntries[0].relPath) || (blocks[0] && blocks[0].filePath) || '';
     const totalLines = fileLineCounts.get(fp) || (rawContentByFile && rawContentByFile.get(fp) ? rawContentByFile.get(fp).replace(/\r\n/g, '\n').split('\n').length : 0);
     const rawContent = rawContentByFile ? rawContentByFile.get(fp) : null;
@@ -1752,148 +1832,143 @@ function assembleContextSliceXml(opts) {
       ? estimateTokens(rawContent)
       : blocks.reduce((acc, b) => acc + (b.rawTk !== undefined ? b.rawTk : estimateTokens(b.full)), 0);
 
-    if (rawContent !== null && rawContent !== undefined && rawFileTk <= budget) {
+    const fitsBudget = rawContent !== null && rawContent !== undefined && rawFileTk <= budget;
+    const fitsInline = !maxInlineChars || (rawContent !== null && rawContent !== undefined && rawContent.length <= maxInlineChars - 350);
+
+    if (fitsBudget && fitsInline) {
       const fileLabel = fp.split('/').pop() || fp || 'file';
       const parserAttr = includeParserAttr && blocks[0] && blocks[0].parserMode ? ' parser="' + escapeXmlAttr(blocks[0].parserMode) + '"' : '';
-      return [
-        '<context_slice mode="single-file-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="' + rawFileTk + '" intent="text">',
+      return finalizeContextSliceUsed([
+        '<context_slice mode="single-file-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="__USED__" intent="text">',
         '  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="' + (totalLines > 0 ? '1-' + totalLines : '1') + '">',
         '    <focal symbol="' + escapeXmlAttr(fileLabel) + '" lines="1-' + Math.max(1, totalLines) + '"' + parserAttr + '>',
         rawContent,
         '    </focal>',
         '  </file>',
         '</context_slice>'
-      ].join('\n');
+      ].join('\n'));
     }
 
-    // Oversized single file: assemble priority sections + skeletons strictly within budget
-    let remainingSf = budget;
+    // Oversized single file with empty query: Outline-First Mode (0 full implementations, 1-line signatures + Coverage summary)
     const sfBlocks = blocks.map((b) => {
       const rTk = b.rawTk !== undefined ? b.rawTk : estimateTokens(b.full);
       const sTk = b.skelTk !== undefined ? b.skelTk : estimateTokens(b.skeleton);
       return { ...b, rawTk: rTk, skelTk: sTk };
     });
 
-    const sfPriority = (b) => {
-      if (b.kind === 'function' || b.kind === 'method' || b.kind === 'class' || b.kind === 'interface' || b.kind === 'type' && !String(b.name || '').startsWith('<style')) {
-        if (String(b.name || '').startsWith('<')) return 1;
-        return 0;
-      }
-      if (String(b.name || '').startsWith('<style')) return 3;
-      if (b.kind === 'module') return 3;
-      return 1;
-    };
-
-    const sortedByPriority = sfBlocks
+    const structuralBlocks = sfBlocks
+      .filter((b) => b.kind !== 'module')
       .slice()
-      .sort((a, b) => sfPriority(a) - sfPriority(b) || a.startLine - b.startLine);
+      .sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
 
-    const skipHdrSf = PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp);
-    const hdrSf = !skipHdrSf ? fileHeaders.get(fp) : null;
-    let showHdrSf = false;
-    if (hdrSf && hdrSf.header) {
-      const hdrCost = estimateTokens(hdrSf.header) + 12;
-      if (hdrCost <= remainingSf) {
-        remainingSf -= hdrCost;
-        showHdrSf = true;
-      }
-    }
-
-    const pickedMap = new Map();
-    const isNestedMethodCovered = (b) =>
-      b.kind === 'method' &&
-      sfBlocks.some((p) => p.kind === 'class' && p.startLine < b.startLine && p.endLine >= b.endLine && pickedMap.has(p.startLine + ':' + p.name) && pickedMap.get(p.startLine + ':' + p.name).tier === 'full');
-
-    // First reserve compact skeletons across all top sections/symbols
-    for (const b of sortedByPriority) {
-      const key = b.startLine + ':' + b.name;
-      if (pickedMap.has(key)) continue;
-      if (b.kind === 'module' && sfBlocks.length === 1) continue;
-      if (b.skelTk <= remainingSf) {
-        remainingSf -= b.skelTk;
-        pickedMap.set(key, { tier: 'skeleton', item: b, win: null });
-      }
-    }
-
-    // Upgrade highest-priority blocks to full while budget allows
-    for (const b of sortedByPriority) {
-      const key = b.startLine + ':' + b.name;
-      if (isNestedMethodCovered(b)) {
-        const cur = pickedMap.get(key);
-        if (cur && cur.tier === 'skeleton') {
-          remainingSf += b.skelTk;
-          pickedMap.delete(key);
-        }
-        continue;
-      }
-      const existing = pickedMap.get(key);
-      if (existing) {
-        const delta = Math.max(0, b.rawTk - b.skelTk);
-        if (delta <= remainingSf) {
-          remainingSf -= delta;
-          existing.tier = 'full';
-        }
-      } else if (b.rawTk <= remainingSf && !(b.kind === 'module' && b.rawTk > budget)) {
-        remainingSf -= b.rawTk;
-        pickedMap.set(key, { tier: 'full', item: b, win: null });
-      }
-    }
-
-    const selectedSf = Array.from(pickedMap.values()).sort((a, b) => a.item.startLine - b.item.startLine);
-    // Fallback window if single giant module or no blocks fit in full
-    if (selectedSf.length === 0 && (rawContent || (sfBlocks[0] && sfBlocks[0].full))) {
+    if (structuralBlocks.length === 0 && (rawContent || (sfBlocks[0] && sfBlocks[0].full))) {
       const srcText = rawContent || sfBlocks[0].full;
-      const win = sliceSingleFileWindow(srcText, Math.max(200, budget - 40));
-      const usedSf = Math.min(budget, win.tokens);
+      const effWinTokens = maxInlineChars > 0
+        ? Math.min(Math.max(200, budget - 80), Math.floor((maxInlineChars - 700) / 3.5))
+        : Math.max(200, budget - 80);
+      const win = sliceSingleFileWindow(srcText, effWinTokens);
       const shownStr = formatShownLines(win.ranges);
       const fileLabel = fp.split('/').pop() || fp || 'file';
-      return [
-        '<context_slice mode="single-file-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="' + usedSf + '" intent="text">',
-        '  <note>File exceeds ' + budget + ' token budget (' + rawFileTk + ' tokens total); returning windowed structural slice within budget.</note>',
+      const coverageNote = 'Coverage: 0 full, 0 outlined, 0 omitted (windowed text slice within budget).';
+      return finalizeContextSliceUsed([
+        '<context_slice mode="single-file-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="__USED__" intent="text">',
+        '  <note>File exceeds ' + budget + ' token budget (' + rawFileTk + ' tokens total); returning windowed structural slice within budget. ' + coverageNote + '</note>',
         '  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="' + shownStr + '">',
         '    <focal symbol="' + escapeXmlAttr(fileLabel) + '" lines="' + shownStr + '">',
         win.windowedCode,
         '    </focal>',
         '  </file>',
         '</context_slice>'
-      ].join('\n');
+      ].join('\n'));
     }
 
-    const shownRangesSf = [];
-    if (showHdrSf) shownRangesSf.push([1, hdrSf.endLine]);
-    for (const ent of selectedSf) {
-      shownRangesSf.push([ent.item.startLine, ent.item.endLine]);
-    }
-    const usedSf = Math.max(0, budget - remainingSf);
-    const outSf = [
-      '<context_slice mode="single-file-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="' + usedSf + '" intent="text">',
-      '  <note>File exceeds ' + budget + ' token budget (' + rawFileTk + ' tokens total); returning prioritized sections/symbols and folded skeletons within budget.</note>',
-      '  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="' + formatShownLines(shownRangesSf) + '">'
-    ];
-    if (showHdrSf) {
-      outSf.push('    <file_header lines="1-' + hdrSf.endLine + '">');
-      outSf.push(hdrSf.header);
-      outSf.push('    </file_header>');
-    }
-    for (const ent of selectedSf) {
-      const it = ent.item;
-      const defStrengthAttr = isStructuralDefBlock(it)
-        ? ' def_strength="' + (it.defStrength === 'fenced' ? 'fenced' : 'parsed') + '"'
-        : '';
-      if (ent.tier === 'full') {
-        const parserAttr = includeParserAttr && it.parserMode ? ' parser="' + escapeXmlAttr(it.parserMode) + '"' : '';
-        outSf.push('    <focal symbol="' + escapeXmlAttr(it.name) + '" lines="' + it.startLine + '-' + it.endLine + '"' + parserAttr + defStrengthAttr + '>');
-        outSf.push(it.full);
-        outSf.push('    </focal>');
-      } else {
-        outSf.push('    <skeleton symbol="' + escapeXmlAttr(it.name) + '" lines="' + it.startLine + '-' + it.endLine + '"' + defStrengthAttr + '>');
-        outSf.push(it.skeleton);
-        outSf.push('    </skeleton>');
+    const skipHdrSf = PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp);
+    const hdrSf = !skipHdrSf ? fileHeaders.get(fp) : null;
+    let showHdrSf = false;
+    let hdrCost = 0;
+    if (hdrSf && hdrSf.header) {
+      hdrCost = estimateTokens(hdrSf.header) + 12;
+      const maxHdrTokens = Math.min(450, Math.floor(budget * 0.12));
+      const fitsHdrChars = !maxInlineChars || (hdrSf.header.length + 900 <= maxInlineChars);
+      if (hdrCost <= maxHdrTokens && hdrSf.header.length <= 2000 && fitsHdrChars) {
+        showHdrSf = true;
       }
     }
-    outSf.push('  </file>');
-    outSf.push('</context_slice>');
-    return outSf.join('\n');
+
+    const envelopeTokens = 140 + (showHdrSf ? hdrCost : 0);
+    const envelopeChars = 750 + (showHdrSf ? hdrSf.header.length + 60 : 0);
+    let usedTokens = envelopeTokens;
+    let usedChars = envelopeChars;
+
+    const outlinedEntries = [];
+    for (const b of structuralBlocks) {
+      const sig = formatOutlineSignature(b);
+      const defStrengthAttr = isStructuralDefBlock(b)
+        ? ' def_strength="' + (b.defStrength === 'fenced' ? 'fenced' : 'parsed') + '"'
+        : '';
+      const xmlBlock = '    <skeleton symbol="' + escapeXmlAttr(b.name) + '" lines="' + b.startLine + '-' + b.endLine + '"' + defStrengthAttr + '>' + sig + '</skeleton>';
+      const entryTk = estimateTokens(xmlBlock);
+      const entryChars = xmlBlock.length + 1;
+      if (usedTokens + entryTk > budget) break;
+      if (maxInlineChars > 0 && usedChars + entryChars > maxInlineChars) break;
+      usedTokens += entryTk;
+      usedChars += entryChars;
+      outlinedEntries.push({ item: b, xmlBlock });
+    }
+
+    const buildOutlinePacket = (count) => {
+      const kept = outlinedEntries.slice(0, count);
+      const totalSymbols = structuralBlocks.length;
+      const outlinedCount = kept.length;
+      const omittedCount = Math.max(0, totalSymbols - outlinedCount);
+      const lastOutlined = outlinedCount > 0 ? kept[outlinedCount - 1].item : null;
+      const firstOmitted = omittedCount > 0 ? structuralBlocks[outlinedCount] : null;
+      const omittedStart = firstOmitted
+        ? firstOmitted.startLine
+        : (lastOutlined ? Math.min(totalLines, lastOutlined.endLine + 1) : 1);
+      const omittedEnd = Math.max(omittedStart, totalLines);
+      const omittedRangePart = omittedCount > 0
+        ? '; lines ' + omittedStart + '-' + omittedEnd + ' omitted'
+        : '';
+      const coverageSummary = 'Coverage: 0 full, ' + outlinedCount + ' outlined, ' + omittedCount + ' omitted (total ' + totalSymbols + ' symbols' + omittedRangePart + ')';
+
+      const shownRangesSf = [];
+      if (showHdrSf) shownRangesSf.push([1, hdrSf.endLine]);
+      for (const ent of kept) {
+        shownRangesSf.push([ent.item.startLine, ent.item.endLine]);
+      }
+
+      const outSf = [
+        '<context_slice mode="single-file-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="__USED__" intent="text">',
+        '  <note>File exceeds ' + budget + ' token budget (' + rawFileTk + ' tokens total); returning outline-first signatures within budget. ' + coverageSummary + '. Call expand_skeleton_cluster or query specific symbols to read full implementations.</note>',
+        '  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="' + formatShownLines(shownRangesSf) + '">'
+      ];
+      if (showHdrSf) {
+        outSf.push('    <file_header lines="1-' + hdrSf.endLine + '">');
+        outSf.push(hdrSf.header);
+        outSf.push('    </file_header>');
+      }
+      for (const ent of kept) {
+        outSf.push(ent.xmlBlock);
+      }
+      outSf.push('  </file>');
+      outSf.push('</context_slice>');
+      const packet = finalizeContextSliceUsed(outSf.join('\n'));
+      const tkMatch = packet.match(/ used="(\d+)"/);
+      return { packet, tk: tkMatch ? Number(tkMatch[1]) : 0 };
+    };
+
+    let keepCount = outlinedEntries.length;
+    let built = buildOutlinePacket(keepCount);
+    while (keepCount > 0 && ((maxInlineChars > 0 && built.packet.length > maxInlineChars) || built.tk > budget)) {
+      const overChars = maxInlineChars > 0 && built.packet.length > maxInlineChars
+        ? Math.ceil((built.packet.length - maxInlineChars) / 110)
+        : 0;
+      const overTk = built.tk > budget ? Math.ceil((built.tk - budget) / 45) : 0;
+      keepCount = Math.max(0, keepCount - Math.max(1, overChars, overTk));
+      built = buildOutlinePacket(keepCount);
+    }
+    return built.packet;
   }
 
   const roleIntents = getQueryRoleIntents(rawQuery);
@@ -2560,20 +2635,31 @@ function assembleContextSliceXml(opts) {
     }
   }
 
-  const used = Math.max(0, budget - remaining);
   const expandAttr = autoExpandedNames.length > 0 ? ' autoExpanded="' + escapeXmlAttr(autoExpandedNames.join(',')) + '"' : '';
   const out = [
-    '<context_slice mode="progressive-structural-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="' + used + '"' + expandAttr + ' intent="' + intent + '">'
+    '<context_slice mode="progressive-structural-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="__USED__"' + expandAttr + ' intent="' + intent + '">'
   ];
+  let curChars = out[0].length + 20;
+  let inlineTruncated = false;
+  let emittedBlocksCount = 0;
 
   for (const fp of includedFiles) {
+    if (inlineTruncated) break;
     const totalLines = fileLineCounts.get(fp) || 0;
     if (stubDemotedByFile.has(fp)) {
       const winner = stubDemotedByFile.get(fp);
       const stubLine = Math.max(1, totalLines);
-      out.push('  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="1-1">');
-      out.push('    <stub path="' + escapeXmlAttr(fp) + '" note="' + escapeXmlAttr('near-duplicate of ' + winner) + '" lines="1-' + stubLine + '"/>');
-      out.push('  </file>');
+      const stubText = [
+        '  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="1-1">',
+        '    <stub path="' + escapeXmlAttr(fp) + '" note="' + escapeXmlAttr('near-duplicate of ' + winner) + '" lines="1-' + stubLine + '"/>',
+        '  </file>'
+      ].join('\n');
+      if (maxInlineChars > 0 && curChars + stubText.length + 250 > maxInlineChars) {
+        inlineTruncated = true;
+        break;
+      }
+      out.push(stubText);
+      curChars += stubText.length + 1;
       continue;
     }
 
@@ -2602,34 +2688,44 @@ function assembleContextSliceXml(opts) {
     const fullEntries = entries.filter((e) => e.tier === 'full');
     const hdr = headerByFile.get(fp);
     const ftr = footerByFile.get(fp);
+
+    const fileBodyParts = [];
     const shownRanges = [];
-    if (hdr) shownRanges.push([1, hdr.endLine]);
-    for (const ent of entries) {
-      if (ent.win) shownRanges.push(...ent.win.ranges);
-      else shownRanges.push([ent.item.startLine, ent.item.endLine]);
-    }
-    if (ftr) {
-      for (const c of ftr.chunks) shownRanges.push([c.startLine, c.endLine]);
-    }
-    out.push('  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="' + formatShownLines(shownRanges) + '">');
     if (hdr) {
-      out.push('    <file_header lines="1-' + hdr.endLine + '">');
-      out.push(hdr.header);
-      out.push('    </file_header>');
+      const hdrText = '    <file_header lines="1-' + hdr.endLine + '">\n' + hdr.header + '\n    </file_header>';
+      if (!maxInlineChars || curChars + hdrText.length + 450 <= maxInlineChars) {
+        fileBodyParts.push(hdrText);
+        shownRanges.push([1, hdr.endLine]);
+        curChars += hdrText.length + 1;
+      }
     }
+
     for (const ent of entries) {
       const it = ent.item;
       const scoreAttr = ' score="' + Number(it.score || 0).toFixed(1) + '"';
       const defStrengthAttr = isStructuralDefBlock(it)
         ? ' def_strength="' + (it.defStrength === 'fenced' ? 'fenced' : 'parsed') + '"'
         : '';
+      let blockBody = '';
       if (ent.tier === 'full') {
-        const linesAttr = ent.win ? formatShownLines(ent.win.ranges) : (it.startLine + '-' + it.endLine);
+        let contentText = ent.win ? ent.win.windowedCode : it.full;
+        let linesAttr = ent.win ? formatShownLines(ent.win.ranges) : (it.startLine + '-' + it.endLine);
+        let itemRanges = ent.win ? ent.win.ranges : [[it.startLine, it.endLine]];
         const parserAttr = includeParserAttr && it.parserMode ? ' parser="' + escapeXmlAttr(it.parserMode) + '"' : '';
         const autoAttr = ent.autoExpanded ? ' autoExpanded="true"' : '';
-        out.push('    <focal symbol="' + escapeXmlAttr(it.name) + '" lines="' + linesAttr + '"' + parserAttr + defStrengthAttr + autoAttr + scoreAttr + '>');
-        out.push(ent.win ? ent.win.windowedCode : it.full);
-        out.push('    </focal>');
+        if (maxInlineChars > 0 && emittedBlocksCount === 0 && curChars + contentText.length + 400 > maxInlineChars) {
+          const capTk = Math.max(180, Math.floor((maxInlineChars - curChars - 500) / 3.5));
+          const winFallback = sliceSingleFileWindow(contentText, capTk, Math.max(0, it.startLine - 1));
+          contentText = winFallback.windowedCode;
+          itemRanges = winFallback.ranges;
+          linesAttr = formatShownLines(winFallback.ranges);
+        }
+        blockBody = '    <focal symbol="' + escapeXmlAttr(it.name) + '" lines="' + linesAttr + '"' + parserAttr + defStrengthAttr + autoAttr + scoreAttr + '>\n' + contentText + '\n    </focal>';
+        if (maxInlineChars > 0 && curChars + blockBody.length + 280 > maxInlineChars) {
+          inlineTruncated = true;
+          break;
+        }
+        shownRanges.push(...itemRanges);
       } else {
         let skelBody = ent.win ? ent.win.windowedCode : it.skeleton;
         if (!ent.win && it.kind === 'class' && /\.pyw?$/i.test(fp)) {
@@ -2642,21 +2738,41 @@ function assembleContextSliceXml(opts) {
         }
         const hopAttr = (ent.hop !== null && ent.hop !== undefined) ? ' hop="' + ent.hop + '"' : '';
         const skelLinesAttr = ent.win ? formatShownLines(ent.win.ranges) : (it.startLine + '-' + it.endLine);
-        out.push('    <skeleton symbol="' + escapeXmlAttr(it.name) + '" lines="' + skelLinesAttr + '"' + hopAttr + defStrengthAttr + scoreAttr + '>');
-        out.push(skelBody);
-        out.push('    </skeleton>');
+        blockBody = '    <skeleton symbol="' + escapeXmlAttr(it.name) + '" lines="' + skelLinesAttr + '"' + hopAttr + defStrengthAttr + scoreAttr + '>\n' + skelBody + '\n    </skeleton>';
+        if (maxInlineChars > 0 && curChars + blockBody.length + 280 > maxInlineChars) {
+          inlineTruncated = true;
+          break;
+        }
+        if (ent.win) shownRanges.push(...ent.win.ranges);
+        else shownRanges.push([it.startLine, it.endLine]);
+      }
+      fileBodyParts.push(blockBody);
+      curChars += blockBody.length + 1;
+      emittedBlocksCount++;
+    }
+
+    if (!inlineTruncated && ftr) {
+      const ftrText = '    <file_footer lines="' + ftr.startLine + '-' + ftr.endLine + '">\n' + ftr.text + '\n    </file_footer>';
+      if (!maxInlineChars || curChars + ftrText.length + 280 <= maxInlineChars) {
+        fileBodyParts.push(ftrText);
+        for (const c of ftr.chunks) shownRanges.push([c.startLine, c.endLine]);
+        curChars += ftrText.length + 1;
       }
     }
-    if (ftr) {
-      out.push('    <file_footer lines="' + ftr.startLine + '-' + ftr.endLine + '">');
-      out.push(ftr.text);
-      out.push('    </file_footer>');
+
+    if (fileBodyParts.length > 0) {
+      out.push('  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="' + formatShownLines(shownRanges) + '">');
+      out.push(...fileBodyParts);
+      out.push('  </file>');
     }
-    out.push('  </file>');
+  }
+
+  if (inlineTruncated) {
+    out.push('  <!-- Truncated remaining blocks to stay within ' + maxInlineChars + ' inline char guard -->');
   }
 
   const omitted = candidateItems.filter((it) => it.score > 0 && !includedIds.has(it.filePath + ':' + it.startLine) && !stubDemotedByFile.has(it.filePath)).slice(0, 3);
-  if (omitted.length > 0) {
+  if (omitted.length > 0 && (!maxInlineChars || curChars + 320 <= maxInlineChars)) {
     out.push('  <omitted_top_matches>');
     for (const o of omitted) {
       out.push('    <!-- Omitted: ' + o.filePath + ':' + o.startLine + ' (' + o.name + ', score: ' + o.score.toFixed(1) + ') — consider expanding -->');
@@ -2665,7 +2781,7 @@ function assembleContextSliceXml(opts) {
   }
 
   out.push('</context_slice>');
-  return out.join('\n');
+  return finalizeContextSliceUsed(out.join('\n'));
 }
 `;
 
@@ -3287,7 +3403,8 @@ export function generateThinMcpServer(config: Partial<GeneratorConfig> = {}): {
 } {
   const toolDir = normalizeToolDir(config.toolDir);
   const mcpPath = `${toolDir}/ctxslice-mcp.mjs`;
-  const budgetTokens = config.budgetTokens || 32768;
+  const budgetTokens = config.mcpBudgetTokens || 8000;
+  const maxInlineChars = 38000;
   const maxHops = config.maxHops || 2;
   const serverCode = `#!/usr/bin/env node
 /**
@@ -3305,6 +3422,9 @@ if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write('ctxslice-mcp ${APP_VERSION}\\n');
   process.exit(0);
 }
+
+const DEFAULT_MCP_BUDGET = ${budgetTokens};
+const MAX_INLINE_CHARS = ${maxInlineChars};
 
 ${SHARED_SLICER_HELPERS_SOURCE}
 
@@ -3374,15 +3494,16 @@ function expandQueryTerms(query) {
 
 const TOOL_DEF = {
   name: 'get_context_slice',
-  description: 'PRIMARY code-reading tool (${APP_VERSION}) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Near-Duplicate Stub Folding, Parameter Validation, and Dual-State File Tree.',
+  description: 'PRIMARY code-reading tool (${APP_VERSION}) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, Parameter Validation, and Dual-State File Tree.',
   annotations: { readOnlyHint: true },
+  _meta: { 'anthropic/maxResultSizeChars': 200000 },
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Task or symbol keywords (Supports CJK + bilingual matching). Absent/null query on a directory returns a <parameter_error>; pass "" explicitly for a repository file-tree overview, or omit/pass "" when targeting a single file for a direct single-file slice.' },
+      query: { type: 'string', description: 'Task or symbol keywords (Supports CJK + bilingual matching). Absent/null query on a directory returns a <parameter_error>; pass "" explicitly for a repository file-tree overview, or omit/pass "" when targeting a single file for a direct single-file slice (or outline-first map when oversized).' },
       projectPath: { type: 'string', description: 'Required. Absolute path to target project directory or single file. Absent/null projectPath returns a <parameter_error> (does not fall back to server cwd).' },
       subPath: { type: 'string', description: 'Optional sub-directory or single file path relative to projectPath (e.g. src/auth or index.html)' },
-      budget: { type: 'number', description: 'Max token budget (default ${config.budgetTokens})' },
+      budget: { type: 'number', description: 'Max token budget (default ${budgetTokens}, capped by ${maxInlineChars} inline chars)' },
       autoExpand: { type: 'boolean', description: 'Auto-expand high-complexity skeleton clusters (default true)' },
       exclude: { type: 'array', items: { type: 'string' }, description: 'Optional glob patterns to exclude from corpus & output (e.g. ["*.md", "*_enhanced.html"])' }
     },
@@ -3394,13 +3515,14 @@ const EXPAND_TOOL_DEF = {
   name: 'expand_skeleton_cluster',
   description: 'Skeleton Expansion MCP tool to expand folded high-complexity symbol clusters (definition-first).',
   annotations: { readOnlyHint: true },
+  _meta: { 'anthropic/maxResultSizeChars': 200000 },
   inputSchema: {
     type: 'object',
     properties: {
       symbols: { type: 'array', items: { type: 'string' }, description: 'Required. Non-empty array of symbol or file names to expand.' },
       projectPath: { type: 'string', description: 'Required. Absolute path to target project directory or single file. Absent/null projectPath returns a <parameter_error> (does not fall back to server cwd).' },
       subPath: { type: 'string', description: 'Optional sub-directory or single file path sandbox' },
-      budget: { type: 'number', description: 'Max token budget for expanded code' },
+      budget: { type: 'number', description: 'Max token budget for expanded code (default ${budgetTokens}, capped by ${maxInlineChars} inline chars)' },
       exclude: { type: 'array', items: { type: 'string' }, description: 'Optional glob patterns to exclude (e.g. ["*.md", "*_enhanced.html"])' }
     },
     required: ['symbols', 'projectPath']
@@ -4137,8 +4259,9 @@ function resolveScanRoot(projectPath, subPath) {
   return { root: rawProject, scanRoot, isSingleFile: scanStat.isFile() };
 }
 
-async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetTokens}, subPath, exclude) {
+async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_BUDGET, subPath, exclude) {
   try {
+    const effectiveBudget = (typeof budget === 'number' && Number.isFinite(budget) && budget > 0) ? budget : DEFAULT_MCP_BUDGET;
     const { root, scanRoot } = resolveScanRoot(projectPath, subPath);
     const excludeList = normalizeExcludeList(exclude);
     const excludeMatchers = compileExcludeMatchers(excludeList);
@@ -4212,6 +4335,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
     );
 
     let used = 0;
+    let approxChars = 420;
     const expandedFiles = [];
     const expandedFilesSet = new Set();
     const expandedByFile = new Map();
@@ -4220,17 +4344,28 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
     let expandedCount = 0;
     for (const entry of activePool) {
       const b = entry.b;
-      if (used + b.rawTk <= budget) {
-        used += b.rawTk;
+      let blockText = b.full;
+      let blockTk = b.rawTk;
+      let blockRanges = [[b.startLine, b.endLine]];
+      if (expandedCount === 0 && approxChars + blockText.length + 350 > MAX_INLINE_CHARS) {
+        const capTk = Math.max(180, Math.floor((MAX_INLINE_CHARS - approxChars - 500) / 3.5));
+        const winFallback = sliceSingleFileWindow(blockText, Math.min(effectiveBudget, capTk), Math.max(0, b.startLine - 1));
+        blockText = winFallback.windowedCode;
+        blockTk = winFallback.tokens;
+        blockRanges = winFallback.ranges;
+      }
+      if (used + blockTk <= effectiveBudget && approxChars + blockText.length + 280 <= MAX_INLINE_CHARS) {
+        used += blockTk;
+        approxChars += blockText.length + 140;
         expandedCount++;
         if (!expandedFilesSet.has(b.rel)) {
           expandedFilesSet.add(b.rel);
           expandedFiles.push(b.rel);
         }
         if (!expandedByFile.has(b.rel)) expandedByFile.set(b.rel, []);
-        expandedByFile.get(b.rel).push(b);
+        expandedByFile.get(b.rel).push({ ...b, full: blockText, ranges: blockRanges });
         if (!coveredRangesByFile.has(b.rel)) coveredRangesByFile.set(b.rel, []);
-        coveredRangesByFile.get(b.rel).push([b.startLine, b.endLine]);
+        coveredRangesByFile.get(b.rel).push(...blockRanges);
         if (b.startLine === 1) {
           fullStart1EndLine.set(b.rel, Math.max(fullStart1EndLine.get(b.rel) || 0, b.endLine));
         }
@@ -4247,7 +4382,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
     const sections = [];
     for (const rel of expandedFiles) {
       const hdr = headerMap.get(rel);
-      const showHdr = hdr && (fullStart1EndLine.get(rel) || 0) < hdr.endLine;
+      const showHdr = hdr && (fullStart1EndLine.get(rel) || 0) < hdr.endLine && approxChars + hdr.header.length + 260 <= MAX_INLINE_CHARS;
       const hdrEnd = showHdr ? hdr.endLine : 0;
       const ftr = footerMap.get(rel);
       const ranges = coveredRangesByFile.get(rel) || [];
@@ -4259,7 +4394,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
       const shownRanges = [];
       if (showHdr) shownRanges.push([1, hdr.endLine]);
       const items = (expandedByFile.get(rel) || []).slice().sort((a, b) => a.startLine - b.startLine);
-      for (const it of items) shownRanges.push([it.startLine, it.endLine]);
+      for (const it of items) shownRanges.push(...(it.ranges || [[it.startLine, it.endLine]]));
       for (const c of uncoveredFooter) shownRanges.push([c.startLine, c.endLine]);
 
       sections.push(\`  <file path="\${escapeXmlAttr(rel)}" total_lines="\${totalLines}" shown_lines="\${formatShownLines(shownRanges)}">\`);
@@ -4267,12 +4402,14 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
         sections.push(\`    <file_header lines="1-\${hdr.endLine}">\`);
         sections.push(hdr.header);
         sections.push('    </file_header>');
+        approxChars += hdr.header.length + 50;
       }
       for (const it of items) {
         const defStrengthAttr = isStructuralDefBlock(it)
           ? \` def_strength="\${it.defStrength === 'fenced' ? 'fenced' : 'parsed'}"\`
           : '';
-        sections.push(\`    <focal symbol="\${escapeXmlAttr(it.name)}" lines="\${it.startLine}-\${it.endLine}"\${defStrengthAttr} source="expand_skeleton_cluster">\`);
+        const linesStr = it.ranges ? formatShownLines(it.ranges) : \`\${it.startLine}-\${it.endLine}\`;
+        sections.push(\`    <focal symbol="\${escapeXmlAttr(it.name)}" lines="\${linesStr}"\${defStrengthAttr} source="expand_skeleton_cluster">\`);
         sections.push(it.full);
         sections.push('    </focal>');
       }
@@ -4280,7 +4417,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
       for (const db of fileDemoted) {
         sections.push(\`    <stub path="\${escapeXmlAttr(rel)}" symbol="\${escapeXmlAttr(db.name)}" lines="\${db.startLine}-\${db.endLine}" def_strength="fenced" note="weak definition (fenced code in doc)"/>\`);
       }
-      if (uncoveredFooter.length > 0) {
+      if (uncoveredFooter.length > 0 && approxChars + ftr.footer.length + 220 <= MAX_INLINE_CHARS) {
         sections.push(\`    <file_footer lines="\${uncoveredFooter[0].startLine}-\${uncoveredFooter[uncoveredFooter.length - 1].endLine}">\`);
         sections.push(uncoveredFooter.map((c) => c.text).join('\\n'));
         sections.push('    </file_footer>');
@@ -4298,14 +4435,17 @@ async function expandSkeletonCluster(symbols, projectPath, budget = ${budgetToke
       sections.push('  </file>');
     }
 
-    return \`<skeleton_expansion version="${SCRIPT_VERSION}" root="\${escapeXmlAttr(root)}" subPath="\${escapeXmlAttr(subPath || '')}"\${excludedAttr} expanded="\${expandedCount}" used="\${used}">\\n\${sections.join('\\n')}\\n</skeleton_expansion>\`;
+    const draftXml = \`<skeleton_expansion version="${SCRIPT_VERSION}" root="\${escapeXmlAttr(root)}" subPath="\${escapeXmlAttr(subPath || '')}"\${excludedAttr} expanded="\${expandedCount}" used="0">\\n\${sections.join('\\n')}\\n</skeleton_expansion>\`;
+    const finalUsed = estimateTokens(draftXml);
+    return draftXml.replace(' used="0">', \` used="\${finalUsed}">\`);
   } catch (err) {
     return \`Error: \${err.message}\`;
   }
 }
 
-async function sliceProject(query, projectPath, budget = ${budgetTokens}, autoExpand = true, subPath, exclude) {
+async function sliceProject(query, projectPath, budget = DEFAULT_MCP_BUDGET, autoExpand = true, subPath, exclude) {
   try {
+    const effectiveBudget = (typeof budget === 'number' && Number.isFinite(budget) && budget > 0) ? budget : DEFAULT_MCP_BUDGET;
     const { root, scanRoot, isSingleFile } = resolveScanRoot(projectPath, subPath);
     const rawQuery = String(query ?? '');
     const subPathTag = subPath ? \` subPath="\${escapeXmlAttr(subPath)}"\` : '';
@@ -4323,7 +4463,7 @@ async function sliceProject(query, projectPath, budget = ${budgetTokens}, autoEx
         fileFooters: new Map(),
         rawQuery,
         terms: [],
-        budget,
+        budget: effectiveBudget,
         maxHops: ${maxHops},
         autoExpand,
         rootAttr: root,
@@ -4332,6 +4472,7 @@ async function sliceProject(query, projectPath, budget = ${budgetTokens}, autoEx
         includeParserAttr: true,
         isSingleFile: false,
         excludeList,
+        maxInlineChars: MAX_INLINE_CHARS,
         controlWords: CONTROL_WORDS,
         maskFn: maskCommentsAndStrings
       });
@@ -4359,7 +4500,7 @@ async function sliceProject(query, projectPath, budget = ${budgetTokens}, autoEx
       fileFooters: footerMap,
       rawQuery,
       terms,
-      budget,
+      budget: effectiveBudget,
       maxHops: ${maxHops},
       autoExpand,
       rootAttr: root,
@@ -4370,6 +4511,7 @@ async function sliceProject(query, projectPath, budget = ${budgetTokens}, autoEx
       rawContentByFile: rawContentMap,
       readFileByRel,
       excludeList,
+      maxInlineChars: MAX_INLINE_CHARS,
       controlWords: CONTROL_WORDS,
       maskFn: maskCommentsAndStrings
     });

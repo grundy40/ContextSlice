@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.4.6`)
+# ContextSlice Studio (`v0.4.8`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -213,6 +213,15 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 
 ### 8. Changelog
 
+#### `v0.4.8` (2026-11-29)
+- **MCP Inline Delivery Guard (`budget = 8,000`, `max_inline_chars = 38,000`, `_meta`)**: Lowered the default `ctxslice-mcp` budget from `32,768` to `8,000` tokens (keeping CLI and Web UI at `32,768`), added a hard `38,000`-character assembly ceiling across `get_context_slice` and `expand_skeleton_cluster` so MCP hosts never spill oversized slices into temp files, and attached `_meta: { "anthropic/maxResultSizeChars": 200000 }` on MCP tool definitions.
+- **Outline-First Single-File Slicing & Coverage Summary**: When targeting an oversized single file with an empty `query`, `single-file-slice` no longer spends budget on full implementations for the top functions (`0 full`). Instead, it emits compact 1-line `<skeleton>` signatures across all symbols within budget/character limits and reports exact counts in `<note>` (e.g., `Coverage: 0 full, 189 outlined, 316 omitted (total 505 symbols; lines 3971-10558 omitted)`), preserving `expand_skeleton_cluster` and targeted `query` calls as full-code escape hatches.
+- **Unified BPE-Aligned Token Estimator**: Replaced the legacy `2.1 chars/token` estimator in CLI/MCP with the same BPE-aligned `estimateTokens` algorithm used by the core parser and measured final `used` tokens directly on serialized XML outputs, eliminating the 2.3x discrepancy between raw file totals and `used`.
+- **`shown_lines` Compression (`> 15` Ranges)**: Summarizes heavily fragmented line spans (`merged.length > 15`) as `"start-end (sampled, N ranges)"` across Web UI, CLI, and MCP instead of listing hundreds of intervals.
+
+#### `v0.4.7` (2026-11-29)
+- Release tag alignment following `v0.4.6`.
+
 #### `v0.4.6` (2026-11-29)
 - **Strict MCP Parameter Validation (`<parameter_error>`)**: Added pre-execution argument validation to `get_context_slice` and `expand_skeleton_cluster` in `ctxslice-mcp`, returning compact `<parameter_error tool="..." version="0.4.6" missing="..." used="...">` XML (`<= 200` tokens, `isError: true`) with `<hint>` and placeholder-only `<example_call>` instructions instead of wasting tokens on silent fallbacks.
 - **Required `projectPath` (Breaking Change for Implicit `cwd` Callers)**: Removed the silent `process.cwd()` fallback when `projectPath` is omitted, `null`, or blank in MCP tool calls and marked `'projectPath'` as `required` in both tool schemas (`['projectPath']` for `get_context_slice`, `['symbols', 'projectPath']` for `expand_skeleton_cluster`). Callers that previously relied on the MCP server's working directory must now pass `projectPath` explicitly.
@@ -319,7 +328,7 @@ Released under the [MIT License](./LICENSE).
 > **專為 AI 程式開發打造之精準結構化切片與 1-Tool MCP 大腦外掛**  
 > 在 AI Agent 讀取大型專案前，ContextSlice 透過本地**結構解析（Structural Parsing）**建立依賴呼叫圖——空查詢或未命中時回傳精準防呆的**雙狀態目錄樹**，命中時僅輸出**目標完整程式碼與 1/2-Hop 關聯外框**，剩餘預算直接留白省錢、絕不硬塞無關檔案。
 
-🌐 **Language / 語言**: [English](#contextslice-studio-v046) · **繁體中文**
+🌐 **Language / 語言**: [English](#contextslice-studio-v048) · **繁體中文**
 
 ---
 
@@ -520,6 +529,15 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.4.8`（2026-11-29）
+- **MCP 預設 Budget 下調與 38K 硬性 Inline 傳輸護欄**：將 `ctxslice-mcp` 預設預算調整為 `8,000` Tokens（CLI 與網頁版維持 `32,768`），並於 `get_context_slice` 與 `expand_skeleton_cluster` 加入 `max_inline_chars = 38,000` 硬性字元上限，確保回應穩定維持在 MCP Host Inline 上限內不落地暫存檔；同時於 MCP Tool Schema 加入 `_meta["anthropic/maxResultSizeChars"] = 200000` 雙重保險。
+- **無 Query 超大單檔改為 Outline-First（大綱優先）與覆蓋率摘要**：針對超過預算的單一檔案傳入空 `query` 時，不再輸出前幾支函式的完整實作（`0 full`），改為按順序輸出所有 Class / Function 的單行簽名 `<skeleton>` 大綱，並在 `<note>` 明確回報結構化覆蓋率（如 `Coverage: 0 full, 189 outlined, 316 omitted (total 505 symbols; lines 3971-10558 omitted)`），完整保留 `expand_skeleton_cluster` 與帶 `query` 精準查詢之逃生通道。
+- **統一全專案 Token 估算器**：將 CLI / MCP 舊有的 `2.1 chars/token` 算法統一為與核心解析器一致的 BPE 對齊 `estimateTokens` 函式，並直接量測最終輸出 XML 的 `used` 數值，徹底消除原始檔案總量與實際輸出 2.3 倍落差。
+- **壓縮 `shown_lines` 屬性（超過 15 區段自動摘要）**：於網頁版、CLI 與 MCP 同步實作區間數 `> 15` 時改寫為 `"start-end (sampled, N ranges)"`，避免數百個碎裂區間浪費數 KB 空間。
+
+#### `v0.4.7`（2026-11-29）
+- 延續 `v0.4.6` 發布版號對齊。
 
 #### `v0.4.6`（2026-11-29）
 - **嚴格 MCP 參數驗證與精簡 `<parameter_error>` 回傳**：於 `ctxslice-mcp` 的 `get_context_slice` 與 `expand_skeleton_cluster` 執行前加入參數檢核，缺漏關鍵參數時立即回傳精簡 `<parameter_error tool="..." version="0.4.6" missing="..." used="...">`（`<= 200` Tokens、`isError: true`），內含英文 `<hint>` 與僅含佔位符的 `<example_call>` 修正指引，避免靜默降級白燒大量無效輸出。
