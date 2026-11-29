@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.4.3`)
+# ContextSlice Studio (`v0.4.4`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -213,6 +213,11 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 
 ### 8. Changelog
 
+#### `v0.4.4` (2026-11-29)
+- **Definition-vs-Mention Priority Weighting & Per-Token Intent Detection (`intent="symbol" | "text"`)**: Analyzes queries per token against identifier shape and an exact match in the parser-extracted structural symbol table (`symbolTableExact`), activating `intent="symbol"` only when a real parsed symbol matches (so ordinary English prose words like `"streaming"` never trigger false symbol mode). Under `intent="symbol"`, files defining matching symbols receive strong definition priority (`2.0x+`), `<focal>` protection, and priority during `autoExpand` / `expand_skeleton_cluster` (`Tier 1 -> Tier 2 -> Tier 3`), while mention-only docs/HTML windows stay compactly bounded (`intent` and `score` attributes emitted on output nodes).
+- **Per-Call `exclude` Glob Filtering (`exclude` / `--exclude`)**: Added `exclude?: string[]` to MCP (`get_context_slice`, `expand_skeleton_cluster`), CLI (`--exclude`, repeatable or comma-separated), and Web UI assembly, filtering matching files across corpus scans, file tree overviews, and expansion while recording `excluded='[...]'` on `<context_slice>`.
+- **Bounded Near-Duplicate `<stub>` Folding**: Runs 5-gram token shingling Jaccard similarity (`>= 0.7`) across top candidate files—never stubbing files holding primary symbol definitions—and collapses non-authoritative duplicates into single-line `<stub path="..." note="near-duplicate of ..." lines="..."/>` entries.
+
 #### `v0.4.3` (2026-11-28)
 - **Single-File Target Support (`ENOTDIR` Fix) & Direct Budgeted Single-File Slicing**: Updated MCP (`subPath`, `projectPath`, `expand_skeleton_cluster`) and CLI (`--root`, `--sub` / `--sub-path`) to detect `isFile()` cleanly without calling `readdirSync`. When targeting a single file with an empty query, ContextSlice returns a direct `mode="single-file-slice"` output within budget (complete file if within budget, or prioritized symbols/sections with folded skeletons when oversized).
 - **HTML Landmark & Inline `<script>` Extraction + Section Windowing**: Added structural parsing for `.html`/`.htm` files across Web UI, CLI, and MCP (`<head>`, `<style>`, `<header>`, `<nav>`, `<main>`, `<section>`, `<article>`, `<form>`, `<template>`, `<footer>`, `<div id="...">`) plus inline `<script>` JS/TS symbol extraction mapped accurately to HTML line numbers, alongside automatic local windowing for oversized `<style>` and markup sections (> 120 lines).
@@ -304,7 +309,7 @@ Released under the [MIT License](./LICENSE).
 > **專為 AI 程式開發打造之精準結構化切片與 1-Tool MCP 大腦外掛**  
 > 在 AI Agent 讀取大型專案前，ContextSlice 透過本地**結構解析（Structural Parsing）**建立依賴呼叫圖——空查詢或未命中時回傳精準防呆的**雙狀態目錄樹**，命中時僅輸出**目標完整程式碼與 1/2-Hop 關聯外框**，剩餘預算直接留白省錢、絕不硬塞無關檔案。
 
-🌐 **Language / 語言**: [English](#contextslice-studio-v042) · **繁體中文**
+🌐 **Language / 語言**: [English](#contextslice-studio-v044) · **繁體中文**
 
 ---
 
@@ -505,6 +510,11 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.4.4`（2026-11-29）
+- **定義優先於提及（Definition-vs-Mention）權重與逐詞意圖偵測（`intent="symbol" | "text"`）**：對查詢字串進行保留大小寫的逐詞分析，僅當 token 同時符合識別字格式且**精確命中解析器提取出的符號表（`symbolTableExact`）**時才判定為符號模式（避免自然語言中的普通英文單字如 `"streaming"` 誤觸發）；在 `intent="symbol"` 下，實際定義該符號的程式碼檔案享有 `2.0x+` 強加權、`<focal>` 名額保護與 `autoExpand` / `expand_skeleton_cluster`（`Tier 1 -> Tier 2 -> Tier 3`）優先權，僅於敘述中提及符號的文件或 HTML 區段則維持緊湊視窗並抑制搶佔額度（同步輸出 `intent` 與 `score` 屬性）。
+- **單次呼叫 `exclude` Glob 過濾參數（`exclude` / `--exclude`）**：於 MCP（`get_context_slice`、`expand_skeleton_cluster`）、CLI（`--exclude`，支援逗號分隔或重複旗標）與網頁版組裝器全面支援路徑排除規則，於目錄掃描、目錄樹與擴充階段即時略過指定檔案，並於 `<context_slice>` 標註 `excluded='[...]'`。
+- **受限鄰近重複檔案單行 `<stub>` 折疊**：僅針對前 20 名候選檔案計算 5-gram token shingling Jaccard 相似度（`>= 0.7` 門檻），且絕不折疊包含核心符號定義的權威檔案，將複製／增強版頁面壓縮為單行 `<stub path="..." note="near-duplicate of ..." lines="..."/>` 節省預算。
 
 #### `v0.4.3`（2026-11-28）
 - **支援單檔路徑切片（修復 `ENOTDIR` 錯誤）與空查詢預算內直出**：於 MCP（`subPath`、`projectPath`、`expand_skeleton_cluster`）與 CLI（`--root`、`--sub`／`--sub-path`）全面加入檔案型態判斷，徹底避免對單檔呼叫 `readdirSync`；當指定單一檔案且查詢為空時，於預算內直接回傳 `mode="single-file-slice"`（預算足夠則輸出完整檔案，超長則依優先序保留核心符號／區段並折疊骨架）。

@@ -1798,14 +1798,23 @@ function findHtmlClosingTagLine(lines: string[], startLineIdx: number, tag: stri
 }
 
 function dedentLinesWithMinIndent(rawLines: string[]): string {
-  let minIndent = Infinity;
+  let minDeclIndent = Infinity;
+  let minAllIndent = Infinity;
+  const declLikeRe = /^\s*(?:export\b|import\b|async\b|function\b|class\b|const\b|let\b|var\b|interface\b|type\b|enum\b|\/\/|\/\*)/;
   for (const l of rawLines) {
     if (!l.trim()) continue;
     const indent = (l.match(/^[ \t]*/) || [''])[0].length;
-    if (indent < minIndent) minIndent = indent;
+    if (indent < minAllIndent) minAllIndent = indent;
+    if (declLikeRe.test(l) && indent < minDeclIndent) minDeclIndent = indent;
   }
+  const minIndent = Number.isFinite(minDeclIndent) ? minDeclIndent : minAllIndent;
   if (!Number.isFinite(minIndent) || minIndent <= 0) return rawLines.join('\n');
-  return rawLines.map((l) => (l.length >= minIndent ? l.slice(minIndent) : l.trimStart())).join('\n');
+  return rawLines
+    .map((l) => {
+      const ws = (l.match(/^[ \t]*/) || [''])[0].length;
+      return l.slice(Math.min(ws, minIndent));
+    })
+    .join('\n');
 }
 
 function parseHtmlSymbols(file: CodeFile): AstSymbolNode[] {

@@ -256,6 +256,7 @@ function sliceDocWindow(
   queryTerms: string[],
   radius = 16,
   maxTokens = 480,
+  maxWindows = 2,
 ): ConfigWindowSlice {
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   if (lines.length <= 45) {
@@ -272,14 +273,14 @@ function sliceDocWindow(
       const lower = lines[i].toLowerCase();
       if (queryTerms.some((t) => lower.includes(t))) {
         matchedLines.push(i + 1);
-        if (matchedLines.length >= 3) break;
+        if (matchedLines.length >= Math.max(3, maxWindows)) break;
       }
     }
   }
 
   const rawRanges: Array<[number, number]> =
     matchedLines.length > 0
-      ? matchedLines.slice(0, 2).map((ln) => [Math.max(1, ln - radius), Math.min(lines.length, ln + radius)])
+      ? matchedLines.slice(0, Math.max(1, maxWindows)).map((ln) => [Math.max(1, ln - radius), Math.min(lines.length, ln + radius)])
       : [[1, Math.min(lines.length, 24)]];
 
   const merged = mergeLineRanges(rawRanges);
@@ -343,11 +344,212 @@ function countNodeMatchedTerms(node: AstSymbolNode, queryTerms: string[]): numbe
   return matched;
 }
 
+function normalizeExcludeList(excludeInput?: string[] | string): string[] {
+  if (!excludeInput) return [];
+  const rawArr = Array.isArray(excludeInput) ? excludeInput : String(excludeInput).split(',');
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawArr) {
+    const cleaned = String(item || '').trim().replace(/\\/g, '/');
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+function escapeSingleQuotedXmlAttr(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/'/g, '&apos;');
+}
+
+function formatExcludedAttr(excludeList: string[]): string {
+  if (!excludeList || excludeList.length === 0) return '';
+  return ` excluded='${escapeSingleQuotedXmlAttr(JSON.stringify(excludeList))}'`;
+}
+
+function compileExcludeMatchers(excludeList: string[]): RegExp[] {
+  const matchers: RegExp[] = [];
+  for (const rawPat of excludeList) {
+    let pat = rawPat.replace(/^\.\/+/, '').replace(/^\/+/, '');
+    if (!pat) continue;
+    if (pat.endsWith('/')) pat = `${pat}**`;
+    const hasSlash = pat.includes('/');
+    const hasGlob = /[*?]/.test(pat);
+    let regexStr = '';
+    for (let i = 0; i < pat.length; i++) {
+      const ch = pat[i];
+      if (ch === '*') {
+        if (pat[i + 1] === '*') {
+          if (pat[i + 2] === '/') {
+            regexStr += '(?:.*/)?';
+            i += 2;
+          } else {
+            regexStr += '.*';
+            i += 1;
+          }
+        } else {
+          regexStr += '[^/]*';
+        }
+      } else if (ch === '?') {
+        regexStr += '[^/]';
+      } else {
+        regexStr += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      }
+    }
+    const finalRe = hasSlash
+      ? new RegExp(`^${regexStr}$`, 'i')
+      : hasGlob
+        ? new RegExp(`(?:^|/)${regexStr}$`, 'i')
+        : new RegExp(`(?:^|/)${regexStr}(?:/.*)?$`, 'i');
+    matchers.push(finalRe);
+  }
+  return matchers;
+}
+
+function isExcludedByGlobs(relPath: string, matchers: RegExp[]): boolean {
+  if (!matchers.length) return false;
+  const norm = relPath.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '');
+  return Boolean(norm) && matchers.some((re) => re.test(norm));
+}
+
+function isStructuralDefNode(n: AstSymbolNode): boolean {
+  if (!n || !n.name) return false;
+  if (n.kind === 'module') return false;
+  if (n.name.startsWith('<')) return false;
+  return true;
+}
+
+function extractNodeSymbolNames(n: AstSymbolNode): string[] {
+  if (!isStructuralDefNode(n)) return [];
+  const raw = n.name.trim();
+  if (!raw) return [];
+  const out: string[] = [];
+  if (n.kind === 'const' && raw.includes(',')) {
+    for (const part of raw.split(',')) {
+      const tp = part.trim();
+      if (tp) out.push(tp);
+    }
+    return out;
+  }
+  out.push(raw);
+  if (raw.includes('.')) {
+    const leaf = raw.split('.').pop();
+    if (leaf) out.push(leaf);
+  }
+  return out;
+}
+
+function buildWebSymbolRegistry(nodes: AstSymbolNode[]): {
+  symbolTableExact: Set<string>;
+  defSymbolsByFileId: Map<string, Set<string>>;
+} {
+  const symbolTableExact = new Set<string>();
+  const defSymbolsByFileId = new Map<string, Set<string>>();
+  for (const n of nodes) {
+    if (!isStructuralDefNode(n)) continue;
+    const names = extractNodeSymbolNames(n);
+    if (names.length === 0) continue;
+    let fileSet = defSymbolsByFileId.get(n.fileId);
+    if (!fileSet) {
+      fileSet = new Set<string>();
+      defSymbolsByFileId.set(n.fileId, fileSet);
+    }
+    for (const name of names) {
+      symbolTableExact.add(name);
+      fileSet.add(name);
+    }
+  }
+  return { symbolTableExact, defSymbolsByFileId };
+}
+
+function detectWebQueryIntent(
+  rawQuery: string,
+  symbolTableExact: Set<string>,
+): { intent: 'symbol' | 'text'; matchedSymbolTokensExact: Set<string> } {
+  const matchedSymbolTokensExact = new Set<string>();
+  const rawTokens = rawQuery.match(/[A-Za-z_$][A-Za-z0-9_$.]*(?:\(\))?/g) ?? [];
+  for (const rawTok of rawTokens) {
+    const cleanTok = rawTok.replace(/\(\)$/, '').replace(/^\.+|\.+$/g, '');
+    if (cleanTok.length < 2) continue;
+    if (!/^[A-Za-z_$][A-Za-z0-9_$.]*$/.test(cleanTok)) continue;
+    const lower = cleanTok.toLowerCase();
+    if (EN_CONVERSATIONAL_STOPWORDS.has(lower) || SYNTAX_NOISE_WORDS.has(lower)) continue;
+
+    // Shape is necessary, NOT sufficient: token must exact-match the parser's symbol table.
+    let matchedExact: string | null = null;
+    if (symbolTableExact.has(cleanTok)) {
+      matchedExact = cleanTok;
+    } else if (cleanTok.includes('.')) {
+      const leaf = cleanTok.split('.').pop();
+      if (
+        leaf &&
+        leaf.length >= 2 &&
+        !EN_CONVERSATIONAL_STOPWORDS.has(leaf.toLowerCase()) &&
+        !SYNTAX_NOISE_WORDS.has(leaf.toLowerCase()) &&
+        symbolTableExact.has(leaf)
+      ) {
+        matchedExact = leaf;
+      }
+    }
+
+    if (matchedExact) {
+      matchedSymbolTokensExact.add(matchedExact);
+      if (cleanTok !== matchedExact) matchedSymbolTokensExact.add(cleanTok);
+    }
+  }
+  return {
+    intent: matchedSymbolTokensExact.size > 0 ? 'symbol' : 'text',
+    matchedSymbolTokensExact,
+  };
+}
+
+function hashShingle5Gram(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function compute5GramShingles(text: string): Set<number> {
+  const tokens = text.toLowerCase().match(/[a-z0-9_]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? [];
+  const set = new Set<number>();
+  if (tokens.length === 0) return set;
+  if (tokens.length < 5) {
+    set.add(hashShingle5Gram(tokens.join(' ')));
+    return set;
+  }
+  const limit = Math.min(tokens.length, 4000);
+  for (let i = 0; i <= limit - 5; i++) {
+    set.add(hashShingle5Gram(`${tokens[i]} ${tokens[i + 1]} ${tokens[i + 2]} ${tokens[i + 3]} ${tokens[i + 4]}`));
+  }
+  return set;
+}
+
+function jaccardSimilarity(setA: Set<number>, setB: Set<number>): number {
+  if (setA.size === 0 || setB.size === 0) return 0;
+  const small = setA.size <= setB.size ? setA : setB;
+  const large = setA.size <= setB.size ? setB : setA;
+  let inter = 0;
+  for (const v of small) {
+    if (large.has(v)) inter++;
+  }
+  const union = setA.size + setB.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
 export function scoreNodeRelevance(
   node: AstSymbolNode,
   queryTerms: string[],
   allNodes: AstSymbolNode[] = [],
   roleIntents: { wantsDocs: boolean; wantsTests: boolean } = { wantsDocs: false, wantsTests: false },
+  intent: 'symbol' | 'text' = 'text',
 ): number {
   if (queryTerms.length === 0) return 0;
   const totalNodes = Math.max(1, allNodes.length);
@@ -439,15 +641,17 @@ export function scoreNodeRelevance(
     }
   }
 
-  // 7. File-role weighting: penalize docs & tests unless explicitly requested
+  // 7. File-role weighting: symbol queries protect source definers; text queries keep doc ranking natural
   if (score > 0) {
     const role = classifyFileRole(node.filePath);
-    if (role === 'doc' && !roleIntents.wantsDocs) {
-      score *= 0.1;
-    } else if (role === 'test' && !roleIntents.wantsTests) {
-      score *= 0.2;
-    } else if (role === 'source') {
-      score *= 1.25;
+    if (intent === 'symbol') {
+      if (role === 'doc' && !roleIntents.wantsDocs) score *= 0.12;
+      else if (role === 'test' && !roleIntents.wantsTests) score *= 0.22;
+      else if (role === 'source') score *= 1.25;
+    } else {
+      if (role === 'test' && !roleIntents.wantsTests) score *= 0.35;
+      else if (role === 'doc') score *= 1.1;
+      else if (role === 'source') score *= 1.15;
     }
   }
 
@@ -463,6 +667,7 @@ export interface AssembleOptions {
   autoExpandClusters?: boolean;
   proactiveExpandedIds?: string[];
   proactiveToolCall?: McpToolInvocationRecord | null;
+  exclude?: string[];
   locale?: Locale;
 }
 
@@ -725,10 +930,24 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     autoExpandClusters = true,
     proactiveExpandedIds,
     proactiveToolCall,
+    exclude,
     locale = 'zh-TW',
   } = options;
   const { engine: eng } = getMessages(locale);
-  const { nodes, edges, totalRawTokens } = workspace;
+  const excludeList = normalizeExcludeList(exclude);
+  const excludeMatchers = compileExcludeMatchers(excludeList);
+  const excludedAttr = formatExcludedAttr(excludeList);
+  const activeFiles = excludeMatchers.length > 0
+    ? workspace.files.filter((f) => !isExcludedByGlobs(f.path, excludeMatchers))
+    : workspace.files;
+  const activeFileIds = new Set(activeFiles.map((f) => f.id));
+  const nodes = excludeMatchers.length > 0
+    ? workspace.nodes.filter((n) => activeFileIds.has(n.fileId) && !isExcludedByGlobs(n.filePath, excludeMatchers))
+    : workspace.nodes;
+  const edges = excludeMatchers.length > 0
+    ? workspace.edges.filter((e) => activeFileIds.has(e.sourceFileId) && activeFileIds.has(e.targetFileId))
+    : workspace.edges;
+  const { totalRawTokens } = workspace;
   const trimmedQuery = query.trim();
   const hasManualOverride = Object.values(overrides).some((m) => m === 'full' || m === 'skeleton');
   const validPinnedIds = pinnedFocalIds.filter((id) => nodes.some((n) => n.id === id));
@@ -745,9 +964,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       injectedTokens: 0,
       reason: eng.reasonDefaultExcluded,
     }));
-    const treeLines = buildRepositoryFileTree(workspace.files, 1800);
+    const treeLines = buildRepositoryFileTree(activeFiles, 1800);
     const packetSections: string[] = [
-      `<context_slice mode="file_tree_empty_query" version="${APP_VERSION.replace(/^v/, '')}" total_files="${workspace.files.length}">`,
+      `<context_slice mode="file_tree_empty_query" version="${APP_VERSION.replace(/^v/, '')}"${excludedAttr} total_files="${activeFiles.length}">`,
       '  <note>Empty query received. Returning repository file tree overview; call context_slice again with specific symbol or file keywords to retrieve code.</note>',
       '  <repository_file_tree>',
       ...treeLines,
@@ -755,7 +974,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       '</context_slice>',
     ];
     const assembledPacket = packetSections.join('\n');
-    const totalInjectedTokens = workspace.files.length === 0 ? 0 : estimateTokens(assembledPacket);
+    const totalInjectedTokens = activeFiles.length === 0 ? 0 : estimateTokens(assembledPacket);
     return {
       nodePlans: emptyPlans,
       focalNodeIds: [],
@@ -782,7 +1001,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         zeroTaxTotalTokens: totalInjectedTokens,
         netSavingsVsTraditionalPercent: 0,
       },
-      assembledPacket: workspace.files.length === 0 ? '' : assembledPacket,
+      assembledPacket: activeFiles.length === 0 ? '' : assembledPacket,
       detectedClusters: [],
       autoExpandedNodeIds: [],
       autoExpansionToolCall: null,
@@ -792,35 +1011,88 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   const queryTerms = expandQueryTerms(query);
   const roleIntents = getQueryRoleIntents(query);
+  const { symbolTableExact, defSymbolsByFileId } = buildWebSymbolRegistry(nodes);
+  const { intent, matchedSymbolTokensExact } = detectWebQueryIntent(query, symbolTableExact);
 
-  // Precompute ±40-line local windows for >200-line plain-text config files & compact windows for Markdown/doc files
+  const fileHasDefinerMap = new Map<string, boolean>();
+  let repoHasAnyQueriedDef = false;
+  if (intent === 'symbol') {
+    for (const [fId, defSet] of defSymbolsByFileId.entries()) {
+      const hasDef = [...matchedSymbolTokensExact].some((tok) => defSet.has(tok));
+      fileHasDefinerMap.set(fId, hasDef);
+      if (hasDef) repoHasAnyQueriedDef = true;
+    }
+  }
+
+  const isNodeDefinerMap = new Map<string, boolean>();
+  const exactDefMatchesMap = new Map<string, number>();
+  for (const node of nodes) {
+    const defNames = extractNodeSymbolNames(node);
+    const exactMatches = intent === 'symbol'
+      ? defNames.filter((dn) => matchedSymbolTokensExact.has(dn)).length
+      : 0;
+    exactDefMatchesMap.set(node.id, exactMatches);
+    isNodeDefinerMap.set(node.id, exactMatches > 0);
+  }
+
+  // Precompute ±40-line local windows for >200-line plain-text config files & compact windows for Markdown/doc/mention-only files
   const configWindowByNodeId = new Map<string, ConfigWindowSlice>();
   for (const node of nodes) {
+    const isFileDefiner = Boolean(fileHasDefinerMap.get(node.fileId));
+    const isMentionOnly = intent === 'symbol' && repoHasAnyQueriedDef && !isFileDefiner;
+    const isHtmlOrDoc = DOC_EXT_RE.test(node.filePath) || /\.(html?|xhtml)$/i.test(node.filePath);
     if (node.kind === 'module') {
       if (node.lineCount > 200 && PLAIN_TEXT_CONFIG_EXT_RE.test(node.filePath)) {
         const win = slicePlainTextConfigWindow(node.fullCode, queryTerms);
         if (win) configWindowByNodeId.set(node.id, win);
-      } else if (DOC_EXT_RE.test(node.filePath) && node.lineCount > 45) {
-        const win = sliceDocWindow(node.fullCode, queryTerms, 16, 480);
+      } else if (isHtmlOrDoc && node.lineCount > 45) {
+        const win = isMentionOnly
+          ? sliceDocWindow(node.fullCode, queryTerms, 12, 280, 1)
+          : sliceDocWindow(node.fullCode, queryTerms, 16, intent === 'text' ? 900 : 480, 2);
         configWindowByNodeId.set(node.id, win);
       }
+    } else if (isMentionOnly && isHtmlOrDoc && node.name.startsWith('<') && node.lineCount > 45) {
+      const win = sliceDocWindow(node.fullCode, queryTerms, 12, 280, 1);
+      configWindowByNodeId.set(node.id, win);
     }
   }
 
   const getEffectiveRawTokens = (node: AstSymbolNode) =>
     configWindowByNodeId.get(node.id)?.tokens ?? node.rawTokens;
   const getEffectiveSkelTokens = (node: AstSymbolNode) =>
-    DOC_EXT_RE.test(node.filePath)
+    DOC_EXT_RE.test(node.filePath) || Boolean(configWindowByNodeId.get(node.id) && intent === 'symbol' && repoHasAnyQueriedDef && !fileHasDefinerMap.get(node.fileId))
       ? Math.min(node.skeletonTokens, configWindowByNodeId.get(node.id)?.tokens ?? node.skeletonTokens)
       : node.skeletonTokens;
 
-  // 1. Score all nodes with TF-IDF scarcity weighting + file-role weighting
-  const scores = new Map<string, number>();
+  // 1. Score all nodes with TF-IDF scarcity weighting + file-role & definition-vs-mention weighting
+  const baseScores = new Map<string, number>();
   const matchedTermsById = new Map<string, number>();
   for (const node of nodes) {
-    scores.set(node.id, scoreNodeRelevance(node, queryTerms, nodes, roleIntents));
+    baseScores.set(node.id, scoreNodeRelevance(node, queryTerms, nodes, roleIntents, intent));
     matchedTermsById.set(node.id, countNodeMatchedTerms(node, queryTerms));
   }
+
+  const hasAnyDefinerMatch = intent === 'symbol' && nodes.some((n) => isNodeDefinerMap.get(n.id) && (baseScores.get(n.id) ?? 0) > 0);
+  const scores = new Map<string, number>();
+  const definerFileIds = new Set<string>();
+  for (const node of nodes) {
+    let sc = baseScores.get(node.id) ?? 0;
+    if (sc > 0 && intent === 'symbol') {
+      const isDef = Boolean(isNodeDefinerMap.get(node.id));
+      const exactCnt = exactDefMatchesMap.get(node.id) ?? 0;
+      const isFileDef = Boolean(fileHasDefinerMap.get(node.fileId));
+      if (isDef) {
+        sc *= 2.0 + 0.25 * Math.min(2, Math.max(0, exactCnt - 1));
+        definerFileIds.add(node.fileId);
+      } else if (isFileDef) {
+        sc *= 1.15;
+      } else if (hasAnyDefinerMatch) {
+        sc *= node.kind === 'module' || node.name.startsWith('<') ? 0.22 : 0.45;
+      }
+    }
+    scores.set(node.id, Number(sc.toFixed(2)));
+  }
+  const hasDefinerFiles = intent === 'symbol' && definerFileIds.size > 0;
 
   const hasSourceMatches = nodes.some(
     (n) => classifyFileRole(n.filePath) === 'source' && (scores.get(n.id) ?? 0) > 0,
@@ -832,7 +1104,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     (child.name.startsWith(`${parent.name}.`) ||
       (child.startLine > parent.startLine && child.endLine <= parent.endLine));
 
-  // 2. Determine focal nodes (pinned takes precedence, else core source TF-IDF matches first)
+  // 2. Determine focal nodes (pinned takes precedence, else symbol definers / core source TF-IDF matches)
   let focalIds: string[] = [...validPinnedIds];
   const promotedParentClassIds = new Set<string>();
 
@@ -843,20 +1115,28 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         id: n.id,
         score: scores.get(n.id) ?? 0,
         role: classifyFileRole(n.filePath),
+        isDef: Boolean(isNodeDefinerMap.get(n.id)),
       }))
       .filter((r) => r.score > 0)
       .sort((a, b) => b.score - a.score);
 
-    const eligibleRanked = hasSourceMatches
-      ? rankedAll.filter((r) => r.role === 'source')
-      : rankedAll;
+    const eligibleRanked = hasDefinerFiles
+      ? rankedAll.filter((r) => definerFileIds.has(r.node.fileId) && (!hasSourceMatches || r.role === 'source' || r.isDef))
+      : hasSourceMatches
+        ? rankedAll.filter((r) => r.role === 'source')
+        : rankedAll;
 
-    if (eligibleRanked.length > 0) {
-      const topScore = eligibleRanked[0].score;
-      const candidateFocalIds = eligibleRanked
-        .filter((r, idx) => (idx < 3 && r.score >= topScore * 0.3) || r.score >= topScore * 0.55)
-        .slice(0, 5)
-        .map((r) => r.id);
+    const definerPool = hasDefinerFiles ? eligibleRanked.filter((r) => r.isDef) : [];
+    const focalPool = definerPool.length > 0 ? definerPool : eligibleRanked;
+
+    if (focalPool.length > 0) {
+      const topScore = focalPool[0].score;
+      const candidateFocalIds = definerPool.length > 0
+        ? focalPool.slice(0, 6).map((r) => r.id)
+        : focalPool
+            .filter((r, idx) => (idx < 3 && r.score >= topScore * 0.3) || r.score >= topScore * 0.55)
+            .slice(0, 5)
+            .map((r) => r.id);
 
       // Deduplicate parent class vs child methods:
       // If a large class (>35 lines) has strongly matched child method(s), expand the target method(s)
@@ -939,9 +1219,11 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   const plansMap = new Map<string, ComputedNodePlan>();
   const packetOverheadTokens = 95;
   let remainingBudget = Math.max(0, budgetTokens - packetOverheadTokens);
-  const docBudgetCap = hasSourceMatches
-    ? Math.min(2048, Math.floor(budgetTokens * 0.12))
-    : Math.min(6144, Math.floor(budgetTokens * 0.5));
+  const docBudgetCap = intent === 'text' && !roleIntents.wantsTests
+    ? Math.floor(budgetTokens * 0.7)
+    : hasSourceMatches
+      ? Math.min(2048, Math.floor(budgetTokens * 0.12))
+      : Math.min(6144, Math.floor(budgetTokens * 0.5));
   const testBudgetCap = hasSourceMatches
     ? Math.min(3072, Math.floor(budgetTokens * 0.2))
     : Math.floor(budgetTokens * 0.65);
@@ -951,9 +1233,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   let testBudgetUsed = 0;
   let peripheralBudgetUsed = 0;
 
-  const fileByIdPre = new Map(workspace.files.map((f) => [f.id, f]));
+  const fileByIdPre = new Map(activeFiles.map((f) => [f.id, f]));
   const fileHeaderTokenCache = new Map<string, number>();
-  for (const f of workspace.files) {
+  for (const f of activeFiles) {
     if (PLAIN_TEXT_CONFIG_EXT_RE.test(f.path) || DOC_EXT_RE.test(f.path)) continue;
     const hdr = extractFileHeader(f.content);
     if (hdr) fileHeaderTokenCache.set(f.id, estimateTokens(hdr.header) + 12);
@@ -972,7 +1254,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     const mt = matchedTermsById.get(n.id) ?? 0;
     const isDirectCallable =
       hop === 1 && (n.kind === 'function' || n.kind === 'method' || n.kind === 'class');
-    if ((queryTerms.length >= 2 && mt >= minDirectTerms) || isDirectCallable) {
+    if ((queryTerms.length >= 2 && mt >= minDirectTerms && (!hasDefinerFiles || definerFileIds.has(n.fileId))) || isDirectCallable) {
       directCoreFileIds.add(n.fileId);
     }
   }
@@ -980,6 +1262,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   const isPeripheralNode = (n: AstSymbolNode): boolean => {
     if (focalSet.has(n.id) || promotedParentClassIds.has(n.id)) return false;
     if (focalFileIds.has(n.fileId)) return false;
+    if (hasDefinerFiles && !definerFileIds.has(n.fileId) && hopMap.get(n.id) === undefined) return true;
     const hop = hopMap.get(n.id);
     const mt = matchedTermsById.get(n.id) ?? 0;
     if (hop !== undefined && hop >= 2) return true;
@@ -994,7 +1277,10 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     return false;
   };
 
-  const roleRank = (role: FileRole) => (role === 'source' ? 0 : role === 'test' ? 1 : 2);
+  const roleRank = (role: FileRole) => {
+    if (intent === 'text') return role === 'test' ? 2 : 0;
+    return role === 'source' ? 0 : role === 'test' ? 1 : 2;
+  };
   const prioritySorted = [...nodes].sort((a, b) => {
     const ovA = overrides[a.id] ?? 'auto';
     const ovB = overrides[b.id] ?? 'auto';
@@ -1008,6 +1294,12 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     const parA = promotedParentClassIds.has(a.id) ? 0 : 1;
     const parB = promotedParentClassIds.has(b.id) ? 0 : 1;
     if (parA !== parB) return parA - parB;
+
+    if (hasDefinerFiles) {
+      const defA = isNodeDefinerMap.get(a.id) ? 0 : definerFileIds.has(a.fileId) ? 1 : 2;
+      const defB = isNodeDefinerMap.get(b.id) ? 0 : definerFileIds.has(b.fileId) ? 1 : 2;
+      if (defA !== defB) return defA - defB;
+    }
 
     const rrA = roleRank(classifyFileRole(a.filePath));
     const rrB = roleRank(classifyFileRole(b.filePath));
@@ -1197,6 +1489,13 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   );
   const remainingBudgetForExpansion = remainingBudget;
 
+  const filteredClusters = hasDefinerFiles
+    ? clusters.filter((c) => {
+        const cNode = nodeById.get(c.hubNodeId);
+        return Boolean(cNode && definerFileIds.has(cNode.fileId));
+      })
+    : clusters;
+
   let expandedIds: string[] = [];
   let updatedClusters = clusters;
   let toolCallRecord: McpToolInvocationRecord | null = null;
@@ -1223,7 +1522,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         : null);
   } else {
     const expansionResult = invokeSkeletonExpansionMcpTool({
-      clusters,
+      clusters: filteredClusters,
       remainingBudget,
       autoExpandEnabled: autoExpandClusters,
       triggerMode: 'proactive-discovery',
@@ -1269,9 +1568,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   // State B: Non-empty query with 0 matches (and no manual overrides) -> warn agent & return repository file tree
   if (trimmedQuery !== '' && fullBlocks.length === 0 && skeletonBlocks.length === 0 && mapBlocks.length === 0) {
-    const treeLines = buildRepositoryFileTree(workspace.files, 1800);
+    const treeLines = buildRepositoryFileTree(activeFiles, 1800);
     const packetSections: string[] = [
-      `<context_slice mode="file_tree_zero_matches" version="${APP_VERSION.replace(/^v/, '')}" query="${escapeXmlAttr(query)}">`,
+      `<context_slice mode="file_tree_zero_matches" version="${APP_VERSION.replace(/^v/, '')}"${excludedAttr} intent="${intent}" query="${escapeXmlAttr(query)}">`,
       `  <note>WARNING: 0 matches found for query "${escapeXmlText(query)}". Do NOT guess code from this file tree alone—pick valid file paths or symbol names from the tree below and call context_slice again.</note>`,
       '  <repository_file_tree>',
       ...treeLines,
@@ -1315,7 +1614,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   }
 
   // Group output cleanly per file with <file path="..." total_lines="..." shown_lines="...">
-  const fileById = new Map(workspace.files.map((f) => [f.id, f]));
+  const fileById = new Map(activeFiles.map((f) => [f.id, f]));
   const fullStart1EndLine = new Map<string, number>();
   const coveredRangesByFile = new Map<string, Array<[number, number]>>();
   const addCoveredRange = (fileId: string, start: number, end: number) => {
@@ -1358,8 +1657,51 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     }
   }
 
+  // Scheme D: Bounded Top-20 Candidate 5-Gram Shingling Near-Duplicate Folding (Jaccard >= 0.7)
+  const stubDemotedByFileId = new Map<string, string>();
+  if (seenFileIds.length >= 2) {
+    const topCandidateIds = seenFileIds.slice(0, 20);
+    const maxScoreByFileId = new Map<string, number>();
+    for (const fId of topCandidateIds) {
+      let mx = 0;
+      for (const p of [...fullBlocks, ...skeletonBlocks]) {
+        if (p.node.fileId === fId && p.relevanceScore > mx) mx = p.relevanceScore;
+      }
+      maxScoreByFileId.set(fId, mx);
+    }
+    const shingleOrder = [...topCandidateIds].sort((a, b) => {
+      const defA = definerFileIds.has(a) ? 0 : 1;
+      const defB = definerFileIds.has(b) ? 0 : 1;
+      if (defA !== defB) return defA - defB;
+      return (maxScoreByFileId.get(b) ?? 0) - (maxScoreByFileId.get(a) ?? 0);
+    });
+    const keptShingles: Array<{ path: string; sig: Set<number> }> = [];
+    for (const fId of shingleOrder) {
+      const f = fileById.get(fId);
+      if (!f) continue;
+      const sig = compute5GramShingles(f.content);
+      if (sig.size === 0) continue;
+      const isProtected = definerFileIds.has(fId) || fullBlocks.some((p) => p.node.fileId === fId && (overrides[p.node.id] === 'full' || validPinnedIds.includes(p.node.id)));
+      if (!isProtected) {
+        let dupWinner: string | null = null;
+        for (const kept of keptShingles) {
+          if (jaccardSimilarity(sig, kept.sig) >= 0.7) {
+            dupWinner = kept.path;
+            break;
+          }
+        }
+        if (dupWinner) {
+          stubDemotedByFileId.set(fId, dupWinner);
+          continue;
+        }
+      }
+      keptShingles.push({ path: f.path, sig });
+    }
+  }
+
   const headerByFile = new Map<string, { endLine: number; header: string }>();
   for (const fileId of seenFileIds) {
+    if (stubDemotedByFileId.has(fileId)) continue;
     const file = fileById.get(fileId);
     if (!file || PLAIN_TEXT_CONFIG_EXT_RE.test(file.path) || DOC_EXT_RE.test(file.path)) continue;
     // Prevent duplicate header when a module skeleton starting at line 1 is already emitted
@@ -1376,6 +1718,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   const footerByFile = new Map<string, { startLine: number; endLine: number; footer: string; chunks: FileFooterChunk[] }>();
   for (const fileId of seenFileIds) {
+    if (stubDemotedByFileId.has(fileId)) continue;
     const file = fileById.get(fileId);
     if (!file || PLAIN_TEXT_CONFIG_EXT_RE.test(file.path) || DOC_EXT_RE.test(file.path)) continue;
     if (!directCoreFileIds.has(fileId)) continue;
@@ -1404,12 +1747,21 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   const packetSections: string[] = [];
   packetSections.push(
-    `<context_slice mode="progressive-structural-slice" version="${APP_VERSION.replace(/^v/, '')}" budget="${budgetTokens}">`,
+    `<context_slice mode="progressive-structural-slice" version="${APP_VERSION.replace(/^v/, '')}"${excludedAttr} budget="${budgetTokens}" intent="${intent}">`,
   );
 
   for (const fileId of seenFileIds) {
     const file = fileById.get(fileId);
     if (!file) continue;
+    if (stubDemotedByFileId.has(fileId)) {
+      const winner = stubDemotedByFileId.get(fileId)!;
+      const stubLine = Math.max(1, file.lineCount);
+      packetSections.push(`  <file path="${escapeXmlAttr(file.path)}" total_lines="${file.lineCount}" shown_lines="1-1">`);
+      packetSections.push(`    <stub path="${escapeXmlAttr(file.path)}" note="${escapeXmlAttr(`near-duplicate of ${winner}`)}" lines="1-${stubLine}"/>`);
+      packetSections.push('  </file>');
+      continue;
+    }
+
     const fileFulls = fullBlocks.filter((p) => p.node.fileId === fileId);
     const rawFileSkels = skeletonBlocks.filter((p) => p.node.fileId === fileId);
     const fullClasses = fileFulls.filter((p) => p.node.kind === 'class').map((p) => p.node);
@@ -1462,6 +1814,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     for (const entry of combinedBlocks) {
       const p = entry.plan;
       const win = configWindowByNodeId.get(p.node.id);
+      const scoreAttr = ` score="${p.relevanceScore.toFixed(1)}"`;
       if (entry.kind === 'skeleton') {
         let skelBody = win ? win.windowedCode : p.node.skeletonCode;
         if (!win && p.node.kind === 'class' && file.language === 'python') {
@@ -1482,7 +1835,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         }
         const skelLinesAttr = win ? formatShownLines(win.ranges) : `${p.node.startLine}-${p.node.endLine}`;
         packetSections.push(
-          `    <skeleton symbol="${escapeXmlAttr(p.node.name)}" lines="${skelLinesAttr}" note="${escapeXmlAttr(p.reason)}">`,
+          `    <skeleton symbol="${escapeXmlAttr(p.node.name)}" lines="${skelLinesAttr}" note="${escapeXmlAttr(p.reason)}"${scoreAttr}>`,
         );
         packetSections.push(skelBody);
         packetSections.push('    </skeleton>');
@@ -1490,7 +1843,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         const tag = p.autoExpanded ? ' autoExpanded="true"' : '';
         const linesAttr = win ? formatShownLines(win.ranges) : `${p.node.startLine}-${p.node.endLine}`;
         packetSections.push(
-          `    <focal symbol="${escapeXmlAttr(p.node.name)}" lines="${linesAttr}"${tag}>`,
+          `    <focal symbol="${escapeXmlAttr(p.node.name)}" lines="${linesAttr}"${tag}${scoreAttr}>`,
         );
         packetSections.push(win ? win.windowedCode : p.node.fullCode);
         packetSections.push('    </focal>');

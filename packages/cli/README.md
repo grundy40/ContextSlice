@@ -6,7 +6,7 @@
 
 - **Zero runtime `dependencies`**: Uses only Node.js built-ins + an embedded `web-tree-sitter` WASM runtime with lazy grammar caching (`~/.contextslice/parsers/`) and automatic offline state-machine fallback.
 - **Multi-Language Structural Parsing, HTML Inline `<script>` & Single-File Slicing**: Supports TypeScript/JavaScript, Python (including method-level `ClassName.methodName` extraction & structural class skeletons), Go, Rust, Java, Kotlin, C#, C/C++, Swift, PHP, Ruby, SQL, HTML (landmark sections + inline `<script>` symbols + oversized `<style>`/section windowing), and plain-text configs (`.json`, `.yaml`, `.yml`, `.toml`, `.ini`, `.cfg`, `.conf`, `.xml`, `.properties`, `.txt`) with automatic ±40-line local window truncation for configs over 200 lines. Supports directory repositories and single-file targets via MCP `subPath`/`projectPath` or CLI `--root`/`--sub`.
-- **Focal-First Source Priority, Dual-State File Tree & XML Boundary Tags**: Prioritizes direct-hit core source implementations as `<focal>` ahead of `docs/**` and `tests/**` with per-slice doc/test caps, deduplicates Markdown rendering, returns explicit `file_tree_empty_query` and `file_tree_zero_matches` modes with `<note>` guidance (or direct `single-file-slice` on empty-query single files), annotates `<file total_lines="..." shown_lines="...">` ranges, enforces strict on-demand blanking, and filters conversational stopwords safely.
+- **Definition-First Priority, Query Intent Detection (`intent="symbol" | "text"`), Near-Duplicate `<stub>` Folding & Per-Call `--exclude`**: Classifies query tokens against structural parser symbol tables so symbol queries prioritize actual defining files over prose mentions, collapses near-duplicate pages (Jaccard `>= 0.7`) into single-line `<stub>` entries, prioritizes direct-hit source `<focal>` implementations ahead of `docs/**` and `tests/**`, supports `--exclude` / MCP `exclude` glob filters, deduplicates Markdown rendering, emits `file_tree_empty_query` / `file_tree_zero_matches` / `single-file-slice` modes with `<file total_lines="..." shown_lines="...">` tags, and safely filters conversational stopwords.
 - **32K Benchmark Proven (`32,768` Default Budget)**: Evaluated on Hono (TS), HTTPX (Py), and Gin (Go) open-source repos with **85.1% token savings** and **100% refactoring pass rate** at the unified 32K default budget.
 
 ---
@@ -21,10 +21,11 @@ Slice the current repository in one command without installing anything permanen
 npx @grundy40/contextslice "login token validation" --budget 32768
 ```
 
-Slice a specific repository path:
+Slice a specific repository path or exclude noisy docs/duplicates:
 
 ```bash
 npx @grundy40/contextslice "checkout discount" --root ./my-project --budget 32768
+npx @grundy40/contextslice "runTest PRESET_ENDPOINTS" --exclude "*.md,*_enhanced.html" --budget 32768
 ```
 
 Check version or CLI options:
