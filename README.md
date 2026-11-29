@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.4.8`)
+# ContextSlice Studio (`v0.5.0`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -49,8 +49,12 @@ Designed primarily as a **zero-dependency 1-Tool MCP brain plugin (`ctxslice-mcp
   - **State B (`0 matches`)**: Outputs `mode="file_tree_zero_matches"` with the repository file tree and an explicit warning `<note>` forbidding the agent from guessing code from filenames alone.
   - **Matched Queries**: Outputs ONLY focal complete implementations, `1-hop`/`2-hop` neighbor skeletons, and same-file types/constants—leaving remaining budget blank.
 - **Line-Range XML Boundary Tags**: Every `<file>` tag includes `total_lines` and `shown_lines` (e.g., `<file path="src/context.ts" total_lines="1050" shown_lines="1-45, 210-285">`) to prevent large-file boundary hallucinations.
-- **Scoped Default Budgets & `38,000`-Char MCP Inline Guard (`v0.4.8`)**: `ctxslice-mcp` defaults to **`8,000`** tokens with a hard `max_inline_chars = 38,000` ceiling (plus `_meta["anthropic/maxResultSizeChars"]: 200000`) to guarantee 100% inline MCP delivery without temp-file spills, while CLI (`ctxslice`) and Web UI default to **`32,768` (`32K`)** for broader repository views (with instant switching in Web UI).
-- **Safe Conversational Stopword Filtering & CJK Bilingual Search**: Strips conversational filler (`how to`, `fix the`, `為什麼`, `怎麼`, `幫我`) without harming technical keywords, alongside CJK 2-gram tokenization and 50+ bilingual synonyms.
+- **Scoped Default Budgets & `38,000`-Char MCP Inline Guard**: `ctxslice-mcp` defaults to **`8,000`** tokens with a hard `max_inline_chars = 38,000` ceiling (plus `_meta["anthropic/maxResultSizeChars"]: 200000`) to guarantee 100% inline MCP delivery without temp-file spills, while CLI (`ctxslice`) and Web UI default to **`32,768` (`32K`)** for broader repository views (with instant switching in Web UI).
+- **Universal Unicode & Multilingual Natural Language Search (`v0.5.0`)**: Strips conversational filler without harming technical keywords. Employs dynamic Unicode script boundary tokenization with zero hardcoded translation dictionaries:
+  - *Space-separated global languages* (Russian, Spanish, French, German, Indonesian, Vietnamese with diacritics, etc.) match full words via `[\p{L}\p{M}\p{N}_]+` with `/u` flags, preserving CamelCase/snake_case sub-words and diacritics without generating 2-gram noise.
+  - *Unsegmented writing systems* (CJK Hanzi/Kanji, Japanese Hiragana/Katakana, Korean Hangul, and Thai `\u0e00-\u0e7f`) generate dynamic overlapping sliding 2-grams for continuous character matching.
+- **Mandatory Multilingual Auto-Expansion in MCP Tool Schema (`v0.5.0`)**: Embedded explicit mandatory guidance into `get_context_slice`'s MCP parameter description (`inputSchema.properties.query.description`), instructing calling AI agents that when user prompts are in any non-English language, the agent MUST automatically expand the query by appending corresponding English code identifiers, technical keywords, and candidate symbol names along with native terms.
+- **Enhanced Docstring & Comment Extraction (`v0.5.0`)**: Relaxed `extractLeadingDoc` spacing tolerance (allowing up to 1 blank line between comments and code) and captured Python class/function body docstrings (`"""..."""` and `'''...'''`), as well as Ruby (`#`) and SQL (`--`) comments into `docComment` for semantic search.
 - **Web UI Pure Empty State & Smart Topic Chips**: Zero built-in fake sample projects; starts with a clean 1-step local import/paste card and scans imported file paths and symbol roots to generate 4–6 clickable bilingual topic chips.
 
 ---
@@ -213,6 +217,18 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 
 ### 8. Changelog
 
+#### `v0.5.0` (2026-11-29)
+- **Universal Unicode Script Boundary Tokenization & Global Multilingual Search**:
+  - Removed hardcoded bilingual dictionaries (`PAIR_MAP`) and behavioral synonym lookup tables (`BEHAVIOR_SYNONYM_GROUPS`) in favor of dynamic Unicode script boundary segmentation.
+  - Segregated space-separated global writing systems (Russian/Cyrillic, Spanish, French, German, Indonesian, Vietnamese with diacritics, etc.) into full-word token matching using `[\p{L}\p{M}\p{N}_]+` with `/u` flags, preserving CamelCase / snake_case sub-tokenization and eliminating 2-gram noise.
+  - Restricted zero-dictionary overlapping sliding 2-grams strictly to unsegmented writing systems: CJK Hanzi/Kanji, Japanese Hiragana/Katakana, Korean Hangul, and Thai (`\u0e00-\u0e7f`).
+- **Mandatory Multilingual Auto-Expansion in MCP Tool Schema & Agent Rules**:
+  - Embedded explicit mandatory instructions into `get_context_slice`'s `inputSchema.properties.query.description` (`MANDATORY FOR AI AGENT CALLERS`), requiring calling AI agents to automatically expand non-English queries by appending corresponding English code identifiers, technical keywords, and candidate symbol names along with native terms (e.g., `"使用者登入 令牌驗證 auth login verifyToken session"` or `"авторизация пользователя user auth login token"`).
+  - Synchronized mandatory expansion rules across generated `microRule` (for `AGENTS.md` / `CLAUDE.md`), `piSkill`, `autoInvokeRule`, and CLI `--help`.
+- **Enhanced Docstring & Comment Extraction (`docComment`)**:
+  - Relaxed `extractLeadingDoc` tolerance across all AST parsers to allow up to 1 blank line between comments and symbol declarations.
+  - Added structural extraction for Python function/class body docstrings (`"""..."""` and `'''...'''`), as well as leading comments for Ruby (`#`) and SQL (`--`), feeding rich documentation directly into semantic search and XML outputs.
+
 #### `v0.4.8` (2026-11-29)
 - **MCP Inline Delivery Guard (`budget = 8,000`, `max_inline_chars = 38,000`, `_meta`)**: Lowered the default `ctxslice-mcp` budget from `32,768` to `8,000` tokens (keeping CLI and Web UI at `32,768`), added a hard `38,000`-character assembly ceiling across `get_context_slice` and `expand_skeleton_cluster` so MCP hosts never spill oversized slices into temp files, and attached `_meta: { "anthropic/maxResultSizeChars": 200000 }` on MCP tool definitions.
 - **Outline-First Single-File Slicing & Coverage Summary**: When targeting an oversized single file with an empty `query`, `single-file-slice` no longer spends budget on full implementations for the top functions (`0 full`). Instead, it emits compact 1-line `<skeleton>` signatures across all symbols within budget/character limits and reports exact counts in `<note>` (e.g., `Coverage: 0 full, 189 outlined, 316 omitted (total 505 symbols; lines 3971-10558 omitted)`), preserving `expand_skeleton_cluster` and targeted `query` calls as full-code escape hatches.
@@ -288,12 +304,12 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ### 9. Benchmark, Sweet Spot, Budget Guide & Known Limitations
 
 #### The Sweet Spot (Where ContextSlice Excels)
-ContextSlice (`v0.4.8`) is purposefully built for workflows where full-repo dumps are too expensive, yet heavy pre-indexed servers are overkill:
+ContextSlice (`v0.5.0`) is purposefully built for workflows where full-repo dumps are too expensive, yet heavy pre-indexed servers are overkill:
 - **Small-to-Medium Repositories (`10 KLOC – 50 KLOC`)**: Large enough that full-repo packagers (like `repomix`) blow past 100K+ tokens, yet small enough that spinning up a persistent indexing daemon or vector database is unnecessary. ContextSlice runs with zero dependencies out of the box and typically saves **70%–90% tokens**.
-- **Large Monolithic / "God" Files (`1,000 – 15,000+ lines`)**: With `v0.4.8`'s **Outline-First strategy** and **38KB inline transport guard**, querying a massive single file with an empty `query` delivers a complete 1-line `<skeleton>` symbol map and structured `Coverage` summary without tripping MCP host temp-file truncation—letting the agent inspect exact symbols via `expand_skeleton_cluster` on demand.
+- **Large Monolithic / "God" Files (`1,000 – 15,000+ lines`)**: With the **Outline-First strategy** and **38KB inline transport guard**, querying a massive single file with an empty `query` delivers a complete 1-line `<skeleton>` symbol map and structured `Coverage` summary without tripping MCP host temp-file truncation—letting the agent inspect exact symbols via `expand_skeleton_cluster` on demand.
 - **Cost-Sensitive & Local-First Workflows**: Zero configuration, no background daemon, and no external API keys required.
 
-#### Budget Guide (Aligned with `v0.4.8`)
+#### Budget Guide (Aligned with `v0.5.0`)
 
 | Scenario / Mode | Recommended `budget` | Key Behavior & Transport Guard |
 | :--- | :---: | :--- |
@@ -317,7 +333,7 @@ Evaluated on cross-file call-graph tracing and code-patching tasks across three 
 | **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
 | **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
 
-> **Note**: In `v0.4.8`, `ctxslice-mcp` intentionally defaults to `8,000` tokens + `38,000` max inline chars so single-turn MCP responses never spill to temp files; agents can follow up with targeted `query` or `expand_skeleton_cluster` calls when multi-hop context is needed.
+> **Note**: In `v0.5.0` (and `v0.4.8+`), `ctxslice-mcp` intentionally defaults to `8,000` tokens + `38,000` max inline chars so single-turn MCP responses never spill to temp files; agents can follow up with targeted `query` or `expand_skeleton_cluster` calls when multi-hop context is needed.
 
 ---
 
@@ -381,8 +397,12 @@ Released under the [MIT License](./LICENSE).
   - **狀態 B（關鍵字 0 命中）**：輸出 `mode="file_tree_zero_matches"` 與目錄樹，並在 `<note>` 明確警告 Agent 禁止從目錄樹猜測程式碼，應從樹中挑選有效路徑或符號重新呼叫。
   - **有命中時**：僅輸出焦點完整實作、1/2-Hop 關聯外框與同檔型別/常數，剩餘預算直接留白省錢，絕不硬塞無關檔案。
 - **XML `<file>` 邊界行號標註（防大檔幻覺）**：輸出統一加上 `total_lines` 與 `shown_lines` 屬性（例如 `<file path="src/context.ts" total_lines="1050" shown_lines="1-45, 210-285">`），零效能損耗且讓 AI 清楚掌握檔案全貌與顯示區間。
-- **分流預設預算與 `38,000` 字元 MCP Inline 護欄（`v0.4.8`）**：`ctxslice-mcp` 預設預算為 **`8,000`** Tokens，並內建 `max_inline_chars = 38,000` 硬性上限與 `_meta["anthropic/maxResultSizeChars"]: 200000`，確保 100% Inline 交付不被外層 Host 轉存暫存檔截斷；CLI（`ctxslice`）與網頁版則維持 **`32,768`（32K）** 預設預算。
-- **安全語助詞過濾與多語雙語檢索**：僅濾除純自然語言口語停用詞（如 `為什麼`、`怎麼`、`幫我`、`修改`、`的`、`了`、`how to`、`fix the`），絕不誤傷技術關鍵字，並支援 CJK 2-gram 與 50+ 組中英日韓同義詞擴展。
+- **分流預設預算與 `38,000` 字元 MCP Inline 護欄**：`ctxslice-mcp` 預設預算為 **`8,000`** Tokens，並內建 `max_inline_chars = 38,000` 硬性上限與 `_meta["anthropic/maxResultSizeChars"]: 200000`，確保 100% Inline 交付不被外層 Host 轉存暫存檔截斷；CLI（`ctxslice`）與網頁版則維持 **`32,768`（32K）** 預設預算。
+- **安全語助詞過濾與全球 Unicode 全語系檢索（`v0.5.0`）**：僅濾除純自然語言口語停用詞，絕不誤傷技術關鍵字；全面移除硬編碼單字表，改採無字典動態 Unicode 腳本邊界切分：
+  - *有空白分隔的全球語系（俄、西、法、德、印尼、越文等）*：採用 `[\p{L}\p{M}\p{N}_]+` 與 `/u` 進行全字比對（保留 CamelCase／snake_case 拆詞與字母變音符號，不產生 2-gram 雜訊）。
+  - *無空白分隔的書寫系統（中日韓 CJK ＋ 泰文 `\u0e00-\u0e7f`）*：自動進行動態邊界切分與長度 $\ge 2$ 的重疊滑動 2-gram 索引。
+- **MCP Tool Schema 強制跨語系自動擴展（`v0.5.0`）**：直接在 `get_context_slice` 的 Tool Schema（`inputSchema.properties.query.description`）寫死強制指引（`MANDATORY FOR AI AGENT CALLERS`），要求呼叫端 AI Agent 在收到非英語提問時，必須自動在 `query` 補齊對應的英文程式碼識別字與技術術語（例如 `"使用者登入 令牌驗證 auth login verifyToken session"` 或 `"авторизация auth token"`），達成註解與程式碼符號同步命中。
+- **Docstring 與註解提取強化（`v0.5.0`）**：放寬 `extractLeadingDoc` 空行容忍度（最多隔 1 個空行），並補齊 Python 函式／類別體內首行 Docstring（`"""..."""` 與 `'''...'''`）及 Ruby（`#`）／SQL（`--`）註解至 `docComment`，大幅強化語意檢索效果。
 - **網頁版純淨空狀態與動態智慧熱點標籤**：不內建任何假範例專案；初始僅顯示極簡清晰的「匯入本機資料夾 / 選擇檔案 / 貼上程式碼」一步行動卡片，匯入真實專案後自動掃描檔名與高頻業務詞根，於搜尋列下方產生 4～6 個雙語可點擊標籤。
 
 ---
@@ -544,6 +564,18 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 
 ### 8. 版本更新紀錄（Changelog）
 
+#### `v0.5.0`（2026-11-29）
+- **全球 Unicode 腳本邊界切分與全語系自然語言檢索**：
+  - 移除手寫雙語對照表（`PAIR_MAP`）與硬編碼領域字典（`BEHAVIOR_SYNONYM_GROUPS`），全面改採無字典 Unicode 腳本邊界動態切分。
+  - **有空白分隔的全球語系（俄文、西文、法文、德文、印尼文、越文等）**：升級為全語系 Unicode 字母正則（`[\p{L}\p{M}\p{N}_]+` 搭配 `/gu` 旗標），完整保留字母變音符號並支援 CamelCase／snake_case 拆詞，直接全字比對註解與 `docComment`，避免產生 2-gram 碎片雜訊。
+  - **無空白書寫系統（中日韓 CJK ＋ 泰文 `\u0e00-\u0e7f`）**：限定僅對無空白文字系統進行動態切分與長度 $\ge 2$ 的重疊滑動 2-gram 索引，兼顧長短詞語意命中。
+- **MCP Tool Schema 強制寫入「跨語系自動擴展規則」**：
+  - 直接在 MCP Tool `get_context_slice` 的 `inputSchema.properties.query.description` 寫死強制指示（`MANDATORY FOR AI AGENT CALLERS`），要求外層 AI Agent 接收非英語提問時，必須自動在 `query` 補齊英文程式碼識別字、技術術語與候選符號名稱（如 `"使用者登入 令牌驗證 auth login verifyToken session"` 或 `"авторизация auth token"`），實現註解與程式碼符號同步命中。
+  - 同步更新生成的 `microRule`（供 `AGENTS.md` / `CLAUDE.md`）、`piSkill`、`autoInvokeRule` 與 CLI `--help` 指引。
+- **放寬註解空行容忍度與補齊 Docstring 提取（`docComment`）**：
+  - 放寬 `extractLeadingDoc` 空行容忍度（最多允許隔 1 個空行）。
+  - 補齊 Python 函式／類別體內首行 Docstring（`"""..."""` 與 `'''...'''`），以及 Ruby（`#`）與 SQL（`--`）的上方註解存入 `docComment`，大幅提升語意搜尋與意圖判定準確度。
+
 #### `v0.4.8`（2026-11-29）
 - **MCP 預設 Budget 下調與 38K 硬性 Inline 傳輸護欄**：將 `ctxslice-mcp` 預設預算調整為 `8,000` Tokens（CLI 與網頁版維持 `32,768`），並於 `get_context_slice` 與 `expand_skeleton_cluster` 加入 `max_inline_chars = 38,000` 硬性字元上限，確保回應穩定維持在 MCP Host Inline 上限內不落地暫存檔；同時於 MCP Tool Schema 加入 `_meta["anthropic/maxResultSizeChars"] = 200000` 雙重保險。
 - **無 Query 超大單檔改為 Outline-First（大綱優先）與覆蓋率摘要**：針對超過預算的單一檔案傳入空 `query` 時，不再輸出前幾支函式的完整實作（`0 full`），改為按順序輸出所有 Class / Function 的單行簽名 `<skeleton>` 大綱，並在 `<note>` 明確回報結構化覆蓋率（如 `Coverage: 0 full, 189 outlined, 316 omitted (total 505 symbols; lines 3971-10558 omitted)`），完整保留 `expand_skeleton_cluster` 與帶 `query` 精準查詢之逃生通道。
@@ -619,12 +651,12 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ### 9. 實戰基準測試、最佳適用場景、預算指南與架構邊界
 
 #### 最佳甜蜜點（The Sweet Spot）
-ContextSlice（`v0.4.8`）專為「全量塞檔會爆預算，但又不需要架設重型索引伺服器」的真實開發場景而設計：
+ContextSlice（`v0.5.0`）專為「全量塞檔會爆預算，但又不需要架設重型索引伺服器」的真實開發場景而設計：
 - **中小型專案（`10 KLOC – 50 KLOC`）**：專案已大到使用 `repomix` 全量打包會突破 100K+ Tokens，但又不必為此維護背景索引常駐服務或向量資料庫；本工具零依賴、開箱即用，可穩定省下 **70%–90%** Tokens。
-- **超大單一檔案（Large Monolithic / "God" Files，`1,000 – 15,000+` 行）**：結合 `v0.4.8` 的 **Outline-First 策略**與 **38KB Inline 傳輸護欄**，空 `query` 讀取超大單檔時不會觸發 MCP Host 強制落地暫存檔截斷，而是先給 Agent 完整的單行 `<skeleton>` 符號地圖與 `Coverage` 覆蓋率摘要，再透過 `expand_skeleton_cluster` 按需展開實作細節。
+- **超大單一檔案（Large Monolithic / "God" Files，`1,000 – 15,000+` 行）**：結合 **Outline-First 策略**與 **38KB Inline 傳輸護欄**，空 `query` 讀取超大單檔時不會觸發 MCP Host 強制落地暫存檔截斷，而是先給 Agent 完整的單行 `<skeleton>` 符號地圖與 `Coverage` 覆蓋率摘要，再透過 `expand_skeleton_cluster` 按需展開實作細節。
 - **成本敏感與本機優先工作流（Local-First）**：零設定、無背景常駐程式（Daemon）、無需任何外部 API Key。
 
-#### v0.4.8 預算建議表
+#### v0.5.0 預算建議表
 
 | 使用模式 / 場景 | 建議 `budget` | 實際行為與傳輸護欄說明 |
 | :--- | :---: | :--- |
@@ -648,7 +680,7 @@ ContextSlice（`v0.4.8`）專為「全量塞檔會爆預算，但又不需要架
 | **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
 | **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
 
-> **補充說明**：`v0.4.8` 起 `ctxslice-mcp` 預設改採 `8,000` Tokens ＋ `38,000` 字元護欄，確保 MCP 單輪回傳穩定 Inline 交付；跨多跳呼叫鏈時可由 Agent 接續以 `query` 或 `expand_skeleton_cluster` 按需展開。
+> **補充說明**：`v0.5.0`（延續 `v0.4.8+` 規範）`ctxslice-mcp` 預設改採 `8,000` Tokens ＋ `38,000` 字元護欄，確保 MCP 單輪回傳穩定 Inline 交付；跨多跳呼叫鏈時可由 Agent 接續以 `query` 或 `expand_skeleton_cluster` 按需展開。
 
 ---
 
