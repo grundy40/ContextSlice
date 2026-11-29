@@ -17,14 +17,11 @@ import {
   invokeSkeletonExpansionMcpTool,
 } from './skeletonExpansion';
 
-import { tokenizeCJK2gram, bilingualLookup } from './cjkTokenizer';
+import { tokenizeCJK2gram, bilingualLookup, MULTILINGUAL_SCRIPT_RE, UNSEGMENTED_SCRIPT_RE } from './cjkTokenizer';
 
-/** CJK 字符檢測正則 */
-const CJK_REGEX = /[一-鿿぀-ゟ゠-ヿ가-힯]/;
-
-/** 檢測文本是否包含 CJK 字符 */
+/** 檢測文本是否包含 CJK 漢字、日文假名、韓文諺文或泰文字符（無空白分隔文字系統） */
 function containsCJK(text: string): boolean {
-  return CJK_REGEX.test(text);
+  return UNSEGMENTED_SCRIPT_RE.test(text);
 }
 
 const PLAIN_TEXT_CONFIG_EXT_RE = /\.(json|jsonc|json5|yaml|yml|toml|ini|cfg|conf|xml|properties|txt)$/i;
@@ -46,8 +43,8 @@ function classifyFileRole(filePath: string): FileRole {
 function getQueryRoleIntents(query: string): { wantsDocs: boolean; wantsTests: boolean } {
   const q = query.toLowerCase();
   return {
-    wantsDocs: /\b(readme|changelog|docs|documentation|markdown|guide)\b|\.md\b|文件|說明/.test(q),
-    wantsTests: /\b(tests?|specs?|pytest|unittest|jest|vitest)\b|測試/.test(q),
+    wantsDocs: /\b(readme|changelog|docs|documentation|markdown|guide)\b|\.md\b|文件|說明|说明|文档|ドキュメント|文書|문서/.test(q),
+    wantsTests: /\b(tests?|specs?|pytest|unittest|jest|vitest)\b|測試|测试|テスト|테스트/.test(q),
   };
 }
 
@@ -70,21 +67,7 @@ const SYNTAX_NOISE_WORDS = new Set([
 ]);
 
 const ZH_CONVERSATIONAL_STOPWORDS_RE =
-  /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|[的了嗎呢啊吧著着過把被給跟與及]/g;
-
-const BILINGUAL_KEYWORDS: Array<[RegExp, string[]]> = [
-  [/折扣|優惠|折價|coupon|discount/i, ['discount', 'coupon', 'promo', 'applydiscount', 'validatecoupon']],
-  [/庫存|存貨|鎖定|競態|inventory|stock|lock/i, ['inventory', 'stock', 'lock', 'acquire', 'release', 'reserve']],
-  [/結帳|訂單|購物車|checkout|order/i, ['checkout', 'order', 'cart', 'processorder', 'submitorder']],
-  [/付款|金流|刷卡|payment|charge/i, ['payment', 'charge', 'refund', 'gateway', 'stripe']],
-  [/稅|金額|價格|定價|tax|price|pricing/i, ['tax', 'price', 'pricing', 'subtotal', 'total', 'calculate']],
-  [/認證|登入|權限|token|auth/i, ['auth', 'token', 'session', 'jwt', 'interceptor', 'refresh']],
-  [/快取|同步|cache|sync/i, ['cache', 'sync', 'invalidate', 'revalidate', 'workspace']],
-  [/驗證|檢查|校驗|valid/i, ['validate', 'verify', 'schema', 'check', 'guard']],
-  [/重試|佇列|失敗|retry|queue/i, ['retry', 'queue', 'backoff', 'deadletter', 'recover']],
-  [/通知|推播|webhook|audit|log/i, ['webhook', 'notify', 'audit', 'log', 'dispatch']],
-  [/匯出|下載|報表|export|csv/i, ['export', 'download', 'serialize', 'report']],
-];
+  /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|[的了嗎呢啊吧著着過把被給跟與及]|ですか|ますか|について|どのように|どうして|なぜ|ください|お願い|해주세요|하세요|입니다|습니다|어떻게|무엇/g;
 
 function expandQueryTerms(query: string): string[] {
   const trimmed = query.trim();
@@ -92,9 +75,10 @@ function expandQueryTerms(query: string): string[] {
 
   const tokens = new Set<string>();
 
-  // 1. ASCII 部分（保留版號與連字號識別碼如 0.4.1、v0.4.1、ctxslice-mcp，同時安全濾除自然語言口語停用詞）
-  const asciiParts = trimmed.toLowerCase().match(/[a-z0-9_]+(?:[.-][a-z0-9_]+)*/g) ?? [];
-  for (const p of asciiParts) {
+  // 1. 全球有空白分隔之語系詞彙（支援全語系 Unicode 字母、連字號、版號，安全濾除停用詞）
+  const wordParts = trimmed.toLowerCase().match(/[\p{L}\p{M}\p{N}_]+(?:[.-][\p{L}\p{M}\p{N}_]+)*/gu) ?? [];
+  for (const p of wordParts) {
+    if (UNSEGMENTED_SCRIPT_RE.test(p)) continue;
     if (p.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(p)) {
       tokens.add(p);
       if (/^v\d/.test(p) && p.length >= 3) {
@@ -107,17 +91,16 @@ function expandQueryTerms(query: string): string[] {
           }
         }
       }
+      const camelSub = p.replace(/([0-9\p{Ll}])(\p{Lu})/gu, '$1 $2').split(/\s+/);
+      if (camelSub.length > 1) {
+        for (const cs of camelSub) {
+          if (cs.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(cs)) tokens.add(cs);
+        }
+      }
     }
   }
 
-  // 2. Bilingual 關鍵字映射
-  for (const [pattern, synonyms] of BILINGUAL_KEYWORDS) {
-    if (pattern.test(trimmed)) {
-      for (const s of synonyms) tokens.add(s);
-    }
-  }
-
-  // 3. CJK 2-gram 分詞（先濾除自然語言口語停用詞，保留技術關鍵字）
+  // 2. 無空白分隔文字系統（中日韓 CJK + 泰文）：Unicode 腳本邊界切分 + 滑動 2-gram 分詞
   if (containsCJK(trimmed)) {
     const cleanedCjk = trimmed.replace(ZH_CONVERSATIONAL_STOPWORDS_RE, ' ');
     if (containsCJK(cleanedCjk)) {
@@ -126,14 +109,14 @@ function expandQueryTerms(query: string): string[] {
     }
   }
 
-  // 4. 雙語查詢擴展
+  // 3. 向後相容雙語擴展介面（v0.5.0 起已移除硬編碼詞表，由混合查詢與註解檢索承接）
   const allTerms = Array.from(tokens);
   for (const term of allTerms) {
     const bilingual = bilingualLookup(term);
     bilingual.forEach((t) => tokens.add(t));
   }
 
-  // 5. Filter pure syntax keywords (class, def, function...) whenever non-syntax identifiers exist
+  // 4. Filter pure syntax keywords (class, def, function...) whenever non-syntax identifiers exist
   const collected = Array.from(tokens);
   const nonSyntax = collected.filter((t) => !SYNTAX_NOISE_WORDS.has(t));
   return nonSyntax.length > 0 ? nonSyntax : collected;
@@ -562,7 +545,10 @@ function hashShingle5Gram(str: string): number {
 }
 
 function compute5GramShingles(text: string): Set<number> {
-  const tokens = text.toLowerCase().match(/[a-z0-9_]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? [];
+  const tokens =
+    text
+      .toLowerCase()
+      .match(/[\p{L}\p{M}\p{N}_]+/gu) ?? [];
   const set = new Set<number>();
   if (tokens.length === 0) return set;
   if (tokens.length < 5) {
@@ -622,7 +608,7 @@ export function scoreNodeRelevance(
 
   let score = 0;
   let matchedTerms = 0;
-  const isCjkMatch = /[一-鿿぀-ゟ゠-ヿ가-힯]/.test(queryTerms.join(''));
+  const isCjkMatch = MULTILINGUAL_SCRIPT_RE.test(queryTerms.join(''));
 
   for (const term of queryTerms) {
     const df = termDF.get(term) || 1;

@@ -218,13 +218,16 @@ function extractTopLevelConstants(code, ext, existingBlocks) {
       const line = lines[i];
       const m = line.match(/^([A-Z][A-Z0-9_]+|__all__|__version__)\s*(?::\s*[^=\n]+)?=\s*(?!=)/);
       if (!m) continue;
+      const leading = typeof extractLeadingDoc === 'function' ? extractLeadingDoc(lines, ln) : { doc: '', docStartLine: ln };
+      const startLn = !isCovered(leading.docStartLine) ? leading.docStartLine : ln;
+      const doc = startLn === leading.docStartLine ? leading.doc : '';
       const endIdx = findStatementEndLine(lines, i, 'py');
       const endLine = endIdx + 1;
-      covered.push([ln, endLine]);
-      const full = lines.slice(i, endLine).join('\n');
-      const lineCount = endLine - ln + 1;
-      const skeleton = lineCount <= 8 ? full : line + '\n    # ... ' + (lineCount - 1) + ' lines folded';
-      out.push({ name: m[1], kind: 'const', exported: !m[1].startsWith('_') || m[1] === '__all__', startLine: ln, endLine, full, skeleton });
+      covered.push([startLn, endLine]);
+      const full = lines.slice(startLn - 1, endLine).join('\n');
+      const sigPrefix = doc ? doc + '\n' + line : line;
+      const skeleton = endLine - ln + 1 <= 8 ? full : sigPrefix + '\n    # ... ' + (endLine - ln) + ' lines folded';
+      out.push({ name: m[1], kind: 'const', exported: !m[1].startsWith('_') || m[1] === '__all__', startLine: startLn, endLine, full, skeleton, docComment: doc });
       i = endIdx;
     }
     return out;
@@ -372,6 +375,278 @@ function extractFileFooter(content, tailLines = 20) {
 }
 `;
 
+const SHARED_FALLBACK_EXTRACTOR_SOURCE = String.raw`
+function maskCommentsAndStrings(code) {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/\/\/.*$/gm, (m) => ' '.repeat(m.length))
+    .replace(/#.*$/gm, (m) => ' '.repeat(m.length))
+    .replace(/\x60(?:\\[\s\S]|[^\x60\\])*\x60/g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/"(?:\\.|[^"\\])*"/g, (m) => ' '.repeat(m.length))
+    .replace(/'(?:\\.|[^'\\])*'/g, (m) => ' '.repeat(m.length));
+}
+
+function findBraceEnd(lines, startIdx) {
+  const maskedLines = maskCommentsAndStrings(lines.slice(startIdx).join('\n')).split('\n');
+  let depth = 0, opened = false, endRel = 0;
+  for (let j = 0; j < maskedLines.length; j++) {
+    const line = maskedLines[j];
+    for (let k = 0; k < line.length; k++) {
+      const ch = line[k];
+      if (ch === '{') { depth++; opened = true; }
+      else if (ch === '}') depth--;
+    }
+    endRel = j;
+    if (opened && depth <= 0) break;
+    if (!opened && line.trim().endsWith(';')) break;
+  }
+  return startIdx + endRel;
+}
+
+function extractBlocks(code, ext, fileName) {
+  const e = (ext || '').toLowerCase();
+  const targetName = fileName || ('file' + e);
+  const extOrName = e ? ('file' + e) : targetName;
+  if (DOC_EXT_RE.test(extOrName)) {
+    return extractMarkdownFencedBlocks(code, targetName, extractBlocks);
+  }
+  if (PLAIN_TEXT_CONFIG_EXT_RE.test(extOrName)) {
+    const cfgLines = code.split('\n');
+    const name = path.basename(targetName);
+    const skeleton = cfgLines.length > 25 ? cfgLines.slice(0, 20).join('\n') + '\n/* ... ' + (cfgLines.length - 20) + ' lines folded ... */' : code;
+    return cfgLines.length > 0 ? [{ name, kind: 'module', startLine: 1, endLine: cfgLines.length, full: code, skeleton }] : [];
+  }
+  if (e === '.html' || e === '.htm' || e === '.xhtml') {
+    const htmlBlocks = extractHtmlBlocks(code, fileName, (innerCode, innerExt) => extractBlocks(innerCode, innerExt || '.js', 'inline' + (innerExt || '.js')));
+    if (htmlBlocks && htmlBlocks.length > 0) return htmlBlocks;
+  }
+  const lines = code.split('\n');
+  const blocks = [];
+  let prevTopEndLine = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('--') || trimmed.startsWith('/*')) continue;
+
+    let name = null;
+    let kind = 'function';
+    let m = null;
+
+    if (e === '.py' || e === '.pyw') {
+      const pyRes = extractPythonBlocks(lines, i, prevTopEndLine + 1);
+      if (pyRes) {
+        blocks.push(...pyRes.blocks);
+        prevTopEndLine = Math.max(prevTopEndLine, pyRes.endIdx + 1);
+        i = pyRes.endIdx;
+        continue;
+      }
+    }
+
+    if (e === '.rb') {
+      const rbM = line.match(/^(\s*)(def|class|module)\s+([A-Za-z_][A-Za-z0-9_.:!?]*)/);
+      if (rbM) {
+        const baseIndent = rbM[1].length;
+        const kw = rbM[2];
+        const rbName = rbM[3];
+        const rbKind = kw === 'def' ? 'function' : kw === 'class' ? 'class' : 'module';
+        let endIdx = i;
+        for (let j = i + 1; j < lines.length; j++) {
+          const endM = lines[j].match(/^(\s*)end\b/);
+          if (endM && endM[1].length <= baseIndent) {
+            endIdx = j;
+            break;
+          }
+          endIdx = j;
+        }
+        const leading = extractLeadingDoc(lines, i + 1);
+        const minLine = rbKind === 'function' ? 1 : prevTopEndLine + 1;
+        const actualStartLine = leading.docStartLine >= minLine ? leading.docStartLine : i + 1;
+        const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
+        const full = lines.slice(actualStartLine - 1, endIdx + 1).join('\n');
+        const skeleton = (endIdx + 1) - actualStartLine + 1 > 4
+          ? (docComment ? docComment + '\n' : '') + line + '\n' + rbM[1] + '  # ... ' + Math.max(1, endIdx - i - 1) + ' lines folded\n' + rbM[1] + 'end'
+          : full;
+        blocks.push({ name: rbName, kind: rbKind, exported: !rbName.startsWith('_'), startLine: actualStartLine, endLine: endIdx + 1, full, skeleton, docComment });
+        if (rbKind === 'function') {
+          if (baseIndent === 0) prevTopEndLine = Math.max(prevTopEndLine, endIdx + 1);
+          i = endIdx;
+        }
+        continue;
+      }
+    }
+
+    if (e === '.sql') {
+      const sqlM = line.match(/^CREATE\s+(?:OR\s+REPLACE\s+)?(TABLE|VIEW|FUNCTION|PROCEDURE|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_."\x60]+)/i);
+      if (sqlM) {
+        const objType = sqlM[1].toUpperCase();
+        const sqlName = sqlM[2].replace(/["\x60]/g, '');
+        const sqlKind = objType === 'FUNCTION' || objType === 'PROCEDURE' ? 'function' : 'type';
+        let endIdx = i;
+        for (let j = i; j < lines.length; j++) {
+          endIdx = j;
+          if (lines[j].includes(';')) break;
+        }
+        const leading = extractLeadingDoc(lines, i + 1);
+        const actualStartLine = leading.docStartLine > prevTopEndLine ? leading.docStartLine : i + 1;
+        const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
+        const full = lines.slice(actualStartLine - 1, endIdx + 1).join('\n');
+        const skeleton = (endIdx + 1) - actualStartLine + 1 > 6
+          ? (docComment ? docComment + '\n' : '') + line + '\n  -- ... ' + (endIdx - i) + ' lines folded'
+          : full;
+        blocks.push({ name: sqlName, kind: sqlKind, exported: true, startLine: actualStartLine, endLine: endIdx + 1, full, skeleton, docComment });
+        prevTopEndLine = endIdx + 1;
+        i = endIdx;
+        continue;
+      }
+    }
+
+    if (e === '.go') {
+      m = line.match(/^func\s+(?:\([^)]+\)\s+)?([A-Za-z0-9_]+)/);
+      if (m) {
+        name = m[1];
+        kind = 'function';
+        const end = findBraceEnd(lines, i);
+        const leading = extractLeadingDoc(lines, i + 1);
+        const actualStartLine = leading.docStartLine > prevTopEndLine ? leading.docStartLine : i + 1;
+        const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
+        const full = lines.slice(actualStartLine - 1, end + 1).join('\n');
+        const declOffset = lines.slice(actualStartLine - 1, i).join('\n').length;
+        const sigIdx = full.indexOf('{', declOffset);
+        const skeleton = (sigIdx === -1 || end - i < 3) ? full : full.slice(0, sigIdx).trim() + ' { /* ... ' + (end - i - 1) + ' lines folded */ }';
+        blocks.push({ name, kind, startLine: actualStartLine, endLine: end + 1, full, skeleton, docComment });
+        prevTopEndLine = Math.max(prevTopEndLine, end + 1);
+        i = end;
+        continue;
+      }
+    }
+
+    if (e === '.rs') {
+      m = line.match(/^(?:pub(?:\([^)]+\))?\s+)?(?:async\s+)?(fn|struct|enum|impl|trait)\s+([A-Za-z0-9_]+)/);
+      if (m) {
+        kind = m[1];
+        name = m[2];
+        const end = findBraceEnd(lines, i);
+        const leading = extractLeadingDoc(lines, i + 1);
+        const actualStartLine = leading.docStartLine > prevTopEndLine ? leading.docStartLine : i + 1;
+        const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
+        const full = lines.slice(actualStartLine - 1, end + 1).join('\n');
+        const declOffset = lines.slice(actualStartLine - 1, i).join('\n').length;
+        const sigIdx = full.indexOf('{', declOffset);
+        const skeleton = (sigIdx === -1 || end - i < 3) ? full : full.slice(0, sigIdx).trim() + ' { /* ... ' + (end - i - 1) + ' lines folded */ }';
+        blocks.push({ name, kind, startLine: actualStartLine, endLine: end + 1, full, skeleton, docComment });
+        if (kind !== 'impl') {
+          prevTopEndLine = Math.max(prevTopEndLine, end + 1);
+          i = end;
+        }
+        continue;
+      }
+    }
+
+    if (e === '.java' || e === '.kt' || e === '.kts' || e === '.cs') {
+      m = line.match(/^(?:\s)*(?:public|private|protected|internal|static|final|async|override|abstract|default|native|synchronized|\s)+[\w<>\[\],\s]+\s+([A-Za-z0-9_]+)\s*\(/);
+      if (!m) {
+        m = line.match(/^(?:\s)*(?:public|private|protected|internal|static|final|abstract|\s)*(class|interface|record|enum|struct)\s+([A-Za-z0-9_]+)/);
+        if (m) { kind = m[1]; name = m[2]; }
+      } else {
+        name = m[1]; kind = 'method';
+      }
+      if (name) {
+        const end = findBraceEnd(lines, i);
+        const leading = extractLeadingDoc(lines, i + 1);
+        const actualStartLine = kind === 'method' ? leading.docStartLine : (leading.docStartLine > prevTopEndLine ? leading.docStartLine : i + 1);
+        const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
+        const full = lines.slice(actualStartLine - 1, end + 1).join('\n');
+        const declOffset = lines.slice(actualStartLine - 1, i).join('\n').length;
+        const sigIdx = full.indexOf('{', declOffset);
+        const skeleton = (sigIdx === -1 || end - i < 3) ? full : full.slice(0, sigIdx).trim() + ' { /* ... ' + (end - i - 1) + ' lines folded */ }';
+        blocks.push({ name, kind, startLine: actualStartLine, endLine: end + 1, full, skeleton, docComment });
+        if (kind !== 'class') i = end;
+        continue;
+      }
+    }
+
+    if (e === '.c' || e === '.h' || e === '.cpp' || e === '.hpp' || e === '.cc' || e === '.cxx') {
+      m = line.match(/^(?:class|struct|enum)\s+([A-Za-z0-9_]+)/);
+      if (m) {
+        kind = 'class'; name = m[1];
+      } else {
+        m = line.match(/^(?:(?:inline|static|virtual|explicit|constexpr|friend)\s+)*[\w:*&<>\[\]\s]+\s+([A-Za-z0-9_]+)\s*\([^;)]*\)\s*(?:const)?\s*(?:noexcept)?\s*\{?/);
+        if (m && !line.includes('return ') && !line.includes('typedef ')) { name = m[1]; kind = 'function'; }
+      }
+      if (name) {
+        const end = findBraceEnd(lines, i);
+        const leading = extractLeadingDoc(lines, i + 1);
+        const actualStartLine = leading.docStartLine > prevTopEndLine ? leading.docStartLine : i + 1;
+        const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
+        const full = lines.slice(actualStartLine - 1, end + 1).join('\n');
+        const declOffset = lines.slice(actualStartLine - 1, i).join('\n').length;
+        const sigIdx = full.indexOf('{', declOffset);
+        const skeleton = (sigIdx === -1 || end - i < 3) ? full : full.slice(0, sigIdx).trim() + ' { /* ... ' + (end - i - 1) + ' lines folded */ }';
+        blocks.push({ name, kind, startLine: actualStartLine, endLine: end + 1, full, skeleton, docComment });
+        if (kind !== 'class' && kind !== 'struct') {
+          prevTopEndLine = Math.max(prevTopEndLine, end + 1);
+          i = end;
+        }
+        continue;
+      }
+    }
+
+    m = line.match(/^(?:export\s+(?:default\s+)?)?(?:async\s+)?(function|class|interface|type|enum|const)\s+([A-Za-z0-9_$]+)/);
+    if (!m) {
+      m = line.match(/^(?:(?:public|protected|private|static|final|abstract)\s+)*(?:function|func)\s+([A-Za-z0-9_$]+)/);
+      if (m) { name = m[1]; kind = 'function'; }
+    } else {
+      name = m[2]; kind = m[1];
+    }
+
+    if (name) {
+      const isStmtOnly = kind === 'const' || (kind === 'type' && !line.includes('{'));
+      const end = isStmtOnly ? findStatementEndLine(lines, i, 'ts') : findBraceEnd(lines, i);
+      const leading = extractLeadingDoc(lines, i + 1);
+      const actualStartLine = leading.docStartLine > prevTopEndLine ? leading.docStartLine : i + 1;
+      const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
+      const full = lines.slice(actualStartLine - 1, end + 1).join('\n');
+      const declOffset = lines.slice(actualStartLine - 1, i).join('\n').length;
+      const sigIdx = full.indexOf('{', declOffset);
+      const isShortConst = kind === 'const' && (end - i + 1) <= 10 && !full.includes('=>');
+      const skeleton = (kind === 'interface' || kind === 'type' || isShortConst || sigIdx === -1 || end - i < 4)
+        ? full
+        : full.slice(0, sigIdx).trim() + ' { /* ... ' + (end - i - 1) + ' lines folded */ }';
+      const isExported = line.startsWith('export ');
+      blocks.push({ name, kind, exported: isExported, startLine: actualStartLine, endLine: end + 1, full, skeleton, docComment });
+      prevTopEndLine = Math.max(prevTopEndLine, end + 1);
+      if (kind === 'class' && /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(e)) {
+        const classMembers = extractTsClassMembers(lines, i, end, isExported, maskCommentsAndStrings, findBraceEnd, findStatementEndLine);
+        if (classMembers.length > 0) blocks.push(...classMembers);
+        i = end;
+      } else if (kind !== 'class' && kind !== 'module') {
+        i = end;
+      }
+    }
+  }
+
+  const topConsts = extractTopLevelConstants(code, e, blocks);
+  if (topConsts.length > 0) {
+    blocks.push(...topConsts);
+    blocks.sort((a, b) => a.startLine - b.startLine);
+  }
+
+  if (blocks.length === 0 && lines.length > 0) {
+    const name = path.basename(fileName || ('file' + e));
+    const full = code;
+    const skeleton = lines.length > 25 ? lines.slice(0, 20).join('\n') + '\n/* ... ' + (lines.length - 20) + ' lines folded ... */' : full;
+    blocks.push({ name, kind: 'module', startLine: 1, endLine: lines.length, full, skeleton });
+  }
+  for (const b of blocks) {
+    if (b.kind !== 'module' && !String(b.name || '').startsWith('<') && !b.defStrength) {
+      b.defStrength = 'parsed';
+    }
+  }
+  return blocks;
+}
+`;
+
 const SHARED_SLICER_HELPERS_SOURCE = String.raw`
 const PLAIN_TEXT_CONFIG_EXT_RE = /\.(json|jsonc|json5|yaml|yml|toml|ini|cfg|conf|xml|properties|txt)$/i;
 const HTML_EXT_RE = /\.(html?|xhtml)$/i;
@@ -386,7 +661,73 @@ const EN_CONVERSATIONAL_STOPWORDS = new Set([
   'and', 'or', 'but', 'so', 'than', 'too', 'very', 'just', 'only', 'also',
   'fix', 'modify', 'want', 'need', 'tell'
 ]);
-const ZH_CONVERSATIONAL_STOPWORDS_RE = /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|[的了嗎呢啊吧著着過把被給跟與及]/g;
+const ZH_CONVERSATIONAL_STOPWORDS_RE = /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|[的了嗎呢啊吧著着過把被給跟與及]|ですか|ますか|について|どのように|どうして|なぜ|ください|お願い|해주세요|하세요|입니다|습니다|어떻게|무엇/gu;
+const UNSEGMENTED_SCRIPT_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u309f\u30a0-\u30ff\uff66-\uff9f\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u0e00-\u0e7f]/u;
+const SCRIPT_SEGMENT_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+|[\u3040-\u309f]+|[\u30a0-\u30ff\uff66-\uff9f]+|[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+|[\u0e00-\u0e7f]+|[\p{L}\p{M}\p{N}_]+/gu;
+function containsCJK(s) { return UNSEGMENTED_SCRIPT_RE.test(String(s || '')); }
+function tokenizeCJK2gram(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+  const segments = raw.match(SCRIPT_SEGMENT_RE) || [];
+  const results = [];
+  const seen = new Set();
+  const addToken = (tok) => {
+    if (tok && !seen.has(tok)) {
+      seen.add(tok);
+      results.push(tok);
+    }
+  };
+  for (const seg of segments) {
+    if (!UNSEGMENTED_SCRIPT_RE.test(seg)) {
+      if (seg.length >= 2) addToken(seg.toLowerCase());
+      continue;
+    }
+    if (seg.length >= 2) {
+      if (seg.length > 2) addToken(seg);
+      for (let i = 0; i <= seg.length - 2; i++) {
+        addToken(seg.slice(i, i + 2));
+      }
+    }
+  }
+  return results.length > 0 ? results : [raw.toLowerCase()];
+}
+function bilingualLookup(term) { return [term]; }
+function expandQueryTerms(query) {
+  const trimmed = String(query || '').trim();
+  if (!trimmed) return [];
+  const q = trimmed.toLowerCase();
+  const terms = new Set();
+  const wordParts = q.match(/[\p{L}\p{M}\p{N}_]+(?:[.-][\p{L}\p{M}\p{N}_]+)*/gu) || [];
+  for (const p of wordParts) {
+    if (UNSEGMENTED_SCRIPT_RE.test(p)) continue;
+    if (p.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(p)) {
+      terms.add(p);
+      if (/^v\d/.test(p) && p.length >= 3) terms.add(p.slice(1));
+      if (p.includes('.') || p.includes('-')) {
+        for (const sub of p.split(/[.-]/)) {
+          if (sub.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(sub)) terms.add(sub);
+        }
+      }
+      const camelSub = p.replace(/([0-9\p{Ll}])(\p{Lu})/gu, '$1 $2').split(/\s+/);
+      if (camelSub.length > 1) {
+        for (const cs of camelSub) {
+          if (cs.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(cs)) terms.add(cs);
+        }
+      }
+    }
+  }
+  if (containsCJK(trimmed)) {
+    const cleanedCjk = trimmed.replace(ZH_CONVERSATIONAL_STOPWORDS_RE, ' ');
+    if (containsCJK(cleanedCjk)) {
+      for (const tok of tokenizeCJK2gram(cleanedCjk)) {
+        terms.add(tok);
+      }
+    }
+  }
+  const collected = [...terms].filter(Boolean);
+  const nonSyntax = collected.filter((t) => !SYNTAX_NOISE_WORDS.has(t));
+  return nonSyntax.length > 0 ? nonSyntax : collected;
+}
 
 function estimateTokens(str) {
   if (!str) return 0;
@@ -589,8 +930,8 @@ function classifyFileRole(filePath) {
 function getQueryRoleIntents(query) {
   const q = String(query || '').toLowerCase();
   return {
-    wantsDocs: /\b(readme|changelog|docs|documentation|markdown|guide)\b|\.md\b|文件|說明/.test(q),
-    wantsTests: /\b(tests?|specs?|pytest|unittest|jest|vitest)\b|測試/.test(q)
+    wantsDocs: /\b(readme|changelog|docs|documentation|markdown|guide)\b|\.md\b|文件|說明|说明|文档|ドキュメント|文書|문서/.test(q),
+    wantsTests: /\b(tests?|specs?|pytest|unittest|jest|vitest)\b|測試|测试|テスト|테스트/.test(q)
   };
 }
 
@@ -1243,11 +1584,91 @@ function findPythonBlockEndIdx(lines, sigEndIdx, baseIndent) {
   return end;
 }
 
+function extractLeadingDoc(lines, startLineOneBased) {
+  const declText = lines[startLineOneBased - 1] || '';
+  const declIndent = (declText.match(/^[ \t]*/) || [''])[0].length;
+
+  let idx = startLineOneBased - 2;
+  let blankCount = 0;
+  while (idx >= 0 && lines[idx].trim() === '' && blankCount < 1) {
+    blankCount++;
+    idx--;
+  }
+  if (idx < 0 || lines[idx].trim() === '') return { doc: '', docStartLine: startLineOneBased };
+
+  const lineIndent = (line) => (line.match(/^[ \t]*/) || [''])[0].length;
+  const isLineDocComment = (line) => {
+    const t = line.trim();
+    return t.startsWith('//') || t.startsWith('#') || t.startsWith('--');
+  };
+
+  if (lineIndent(lines[idx]) > declIndent) {
+    return { doc: '', docStartLine: startLineOneBased };
+  }
+
+  const collected = [];
+  if (lines[idx].trim().endsWith('*/')) {
+    while (idx >= 0) {
+      collected.unshift(lines[idx]);
+      if (lines[idx].trim().startsWith('/*')) {
+        if (lineIndent(lines[idx]) > declIndent) return { doc: '', docStartLine: startLineOneBased };
+        return { doc: collected.join('\n'), docStartLine: idx + 1 };
+      }
+      idx--;
+    }
+  } else if (lines[idx].trim() === '=end') {
+    while (idx >= 0) {
+      collected.unshift(lines[idx]);
+      if (lines[idx].trim() === '=begin') {
+        if (lineIndent(lines[idx]) > declIndent) return { doc: '', docStartLine: startLineOneBased };
+        return { doc: collected.join('\n'), docStartLine: idx + 1 };
+      }
+      idx--;
+    }
+  } else if (isLineDocComment(lines[idx])) {
+    while (idx >= 0 && isLineDocComment(lines[idx]) && lineIndent(lines[idx]) <= declIndent) {
+      collected.unshift(lines[idx]);
+      idx--;
+    }
+    return { doc: collected.join('\n'), docStartLine: idx + 2 };
+  }
+  return { doc: '', docStartLine: startLineOneBased };
+}
+
+function extractPythonBodyDocstring(lines, sigEndIdx, endIdx) {
+  let idx = sigEndIdx + 1;
+  while (idx <= endIdx && lines[idx].trim() === '') {
+    idx++;
+  }
+  if (idx > endIdx) return '';
+  const trimmed = lines[idx].trim();
+  const openMatch = trimmed.match(/^(?:[rRuU])?("""|''')/);
+  if (!openMatch) return '';
+  const quote = openMatch[1];
+  const openEndPos = trimmed.indexOf(quote) + 3;
+  if (trimmed.slice(openEndPos).includes(quote)) {
+    return lines[idx];
+  }
+  const docLines = [lines[idx]];
+  for (let j = idx + 1; j <= endIdx; j++) {
+    docLines.push(lines[j]);
+    if (lines[j].includes(quote)) break;
+  }
+  return docLines.join('\n');
+}
+
 function buildPythonClassSkeleton(fullClassCode, classStartLine = 1, expandedMethodRanges = []) {
   const lines = String(fullClassCode || '').split('\n');
   if (lines.length <= 4) return fullClassCode;
   let classDefRel = 0;
-  while (classDefRel < lines.length && lines[classDefRel].trimStart().startsWith('@')) classDefRel++;
+  while (classDefRel < lines.length) {
+    const lt = lines[classDefRel].trimStart();
+    if (!lt || lt.startsWith('#') || lt.startsWith('@')) {
+      classDefRel++;
+      continue;
+    }
+    break;
+  }
   if (classDefRel >= lines.length) return fullClassCode;
 
   const classIndent = (lines[classDefRel].match(/^\s*/) || [''])[0].length;
@@ -1343,20 +1764,25 @@ function buildPythonClassSkeleton(fullClassCode, classStartLine = 1, expandedMet
   return out.join('\n');
 }
 
-function extractPythonBlocks(lines, lineIdx) {
+function extractPythonBlocks(lines, lineIdx, minDocStartLine = 1) {
   const line = lines[lineIdx];
   const m = line.match(/^(async\s+def|def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b/);
   if (!m) return null;
 
   const kind = m[1] === 'class' ? 'class' : 'function';
   const name = m[2];
-  let startIdx = lineIdx;
-  while (startIdx > 0 && /^@[A-Za-z_]/.test(lines[startIdx - 1])) startIdx--;
-  const startLine = startIdx + 1;
+  let decIdx = lineIdx;
+  while (decIdx > 0 && /^@[A-Za-z_]/.test(lines[decIdx - 1])) decIdx--;
+  const decStartLine = decIdx + 1;
+  const leading = extractLeadingDoc(lines, decStartLine);
+  const startLine = leading.docStartLine >= minDocStartLine ? leading.docStartLine : decStartLine;
+  const effectiveLeadingDoc = startLine === leading.docStartLine ? leading.doc : '';
   const sigEndIdx = findPythonSignatureEndIdx(lines, lineIdx);
   const endIdx = findPythonBlockEndIdx(lines, sigEndIdx, 0);
   const endLine = endIdx + 1;
-  const full = lines.slice(startIdx, endIdx + 1).join('\n');
+  const bodyDoc = extractPythonBodyDocstring(lines, sigEndIdx, endIdx);
+  const docComment = [effectiveLeadingDoc, bodyDoc].filter(Boolean).join('\n');
+  const full = lines.slice(startLine - 1, endIdx + 1).join('\n');
   const results = [];
 
   if (kind === 'class') {
@@ -1367,9 +1793,11 @@ function extractPythonBlocks(lines, lineIdx) {
       startLine,
       endLine,
       full,
-      skeleton: buildPythonClassSkeleton(full, startLine)
+      skeleton: buildPythonClassSkeleton(full, startLine),
+      docComment
     });
     let methodIndent = null;
+    let lastMethodEndLine = sigEndIdx + 1;
     for (let mIdx = sigEndIdx + 1; mIdx <= endIdx; mIdx++) {
       const mLine = lines[mIdx];
       const mTrimmed = mLine.trim();
@@ -1381,34 +1809,43 @@ function extractPythonBlocks(lines, lineIdx) {
       if (methodIndent === null) methodIndent = indent;
       if (indent !== methodIndent) continue;
       const methodName = dm[1];
-      let mStartIdx = mIdx;
+      let mDecIdx = mIdx;
       while (
-        mStartIdx > sigEndIdx + 1 &&
-        lines[mStartIdx - 1].trimStart().startsWith('@') &&
-        (lines[mStartIdx - 1].match(/^\s*/) || [''])[0].length === indent
+        mDecIdx > sigEndIdx + 1 &&
+        lines[mDecIdx - 1].trimStart().startsWith('@') &&
+        (lines[mDecIdx - 1].match(/^\s*/) || [''])[0].length === indent
       ) {
-        mStartIdx--;
+        mDecIdx--;
       }
+      const mDecStartLine = mDecIdx + 1;
+      const mLeading = extractLeadingDoc(lines, mDecStartLine);
+      const mStartLine = mLeading.docStartLine > lastMethodEndLine ? mLeading.docStartLine : mDecStartLine;
+      const mEffectiveLeadingDoc = mStartLine === mLeading.docStartLine ? mLeading.doc : '';
       const mSigEnd = findPythonSignatureEndIdx(lines, mIdx);
       const mEnd = findPythonBlockEndIdx(lines, mSigEnd, indent);
-      const mFull = lines.slice(mStartIdx, mEnd + 1).join('\n');
+      const mEndLine = mEnd + 1;
+      const mBodyDoc = extractPythonBodyDocstring(lines, mSigEnd, mEnd);
+      const mDocComment = [mEffectiveLeadingDoc, mBodyDoc].filter(Boolean).join('\n');
+      const mFull = lines.slice(mStartLine - 1, mEnd + 1).join('\n');
       const mFolded = Math.max(1, mEnd - mSigEnd);
       const indentStr = (mLine.match(/^\s*/) || ['    '])[0];
-      const mSigLines = lines.slice(mStartIdx, mSigEnd + 1).join('\n');
+      const mSigLines = lines.slice(mStartLine - 1, mSigEnd + 1).join('\n');
       const mSkel = mEnd - mSigEnd > 2 ? mSigLines + '\n' + indentStr + '    # ... ' + mFolded + ' lines folded' : mFull;
       results.push({
         name: name + '.' + methodName,
         kind: 'method',
         exported: !name.startsWith('_') && !methodName.startsWith('_'),
-        startLine: mStartIdx + 1,
-        endLine: mEnd + 1,
+        startLine: mStartLine,
+        endLine: mEndLine,
         full: mFull,
-        skeleton: mSkel
+        skeleton: mSkel,
+        docComment: mDocComment
       });
+      lastMethodEndLine = mEndLine;
       mIdx = mEnd;
     }
   } else {
-    const sigLines = lines.slice(startIdx, sigEndIdx + 1).join('\n');
+    const sigLines = lines.slice(startLine - 1, sigEndIdx + 1).join('\n');
     const skeleton = endIdx - sigEndIdx > 2 ? sigLines + '\n    # ... ' + (endIdx - sigEndIdx) + ' lines folded' : full;
     results.push({
       name,
@@ -1417,7 +1854,8 @@ function extractPythonBlocks(lines, lineIdx) {
       startLine,
       endLine,
       full,
-      skeleton
+      skeleton,
+      docComment
     });
   }
   return { blocks: results, endIdx };
@@ -1705,11 +2143,11 @@ function buildSymbolRegistry(blocks, controlWords) {
 function detectQueryIntent(rawQuery, symbolTableExact, controlWords) {
   const matchedSymbolTokensExact = new Set();
   const matchedSymbolTokensLower = new Set();
-  const rawTokens = String(rawQuery || '').match(/[A-Za-z_$][A-Za-z0-9_$.]*(?:\(\))?/g) || [];
+  const rawTokens = String(rawQuery || '').match(/[\p{L}_$][\p{L}\p{M}\p{N}_$.]*(?:\(\))?/gu) || [];
   for (const rawTok of rawTokens) {
     const cleanTok = rawTok.replace(/\(\)$/, '').replace(/^\.+|\.+$/g, '');
     if (cleanTok.length < 2) continue;
-    if (!/^[A-Za-z_$][A-Za-z0-9_$.]*$/.test(cleanTok)) continue;
+    if (!/^[\p{L}_$][\p{L}\p{M}\p{N}_$.]*$/u.test(cleanTok)) continue;
     const lower = cleanTok.toLowerCase();
     if (EN_CONVERSATIONAL_STOPWORDS.has(lower) || SYNTAX_NOISE_WORDS.has(lower) || controlWords.has(lower)) continue;
 
@@ -1758,7 +2196,7 @@ function hashShingle5Gram(str) {
 }
 
 function compute5GramShingles(text) {
-  const tokens = String(text || '').toLowerCase().match(/[a-z0-9_]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || [];
+  const tokens = String(text || '').toLowerCase().match(/[\p{L}\p{M}\p{N}_]+/gu) || [];
   const set = new Set();
   if (tokens.length === 0) return set;
   if (tokens.length < 5) {
@@ -2075,7 +2513,12 @@ function assembleContextSliceXml(opts) {
   for (const t of terms) {
     let df = 0;
     for (const b of preparedBlocks) {
-      if (b.name.toLowerCase().includes(t) || b.filePath.toLowerCase().includes(t) || b.full.toLowerCase().includes(t)) {
+      if (
+        b.name.toLowerCase().includes(t) ||
+        b.filePath.toLowerCase().includes(t) ||
+        (b.docComment && b.docComment.toLowerCase().includes(t)) ||
+        b.full.toLowerCase().includes(t)
+      ) {
         df++;
       }
     }
@@ -2086,25 +2529,46 @@ function assembleContextSliceXml(opts) {
     const nameLower = b.name.toLowerCase();
     const shortLower = nameLower.includes('.') ? nameLower.split('.').pop() : nameLower;
     const relLower = b.filePath.toLowerCase();
+    const docLower = String(b.docComment || '').toLowerCase();
     const lowerBody = b.full.toLowerCase();
     let score = 0;
-    let matchedTerms = 0;
+    let asciiMatchedTerms = 0;
+    let cjkMatchedTerms = 0;
+    let cjkTermScoreAccum = 0;
 
     for (const t of terms) {
       const df = termDF[t] || 1;
       const idf = Math.log(1 + (totalBlocks / df));
       const scarcity = (df / totalBlocks > 0.3) ? 0.35 : (df / totalBlocks > 0.15) ? 0.7 : 1.25;
+      const isCjkTerm = containsCJK(t);
       let termScore = 0;
       let hit = false;
       if (nameLower === t || shortLower === t) { termScore += 48; hit = true; }
       else if (nameLower.includes(t)) { termScore += 24; hit = true; }
       if (relLower.includes(t)) { termScore += 12; hit = true; }
+      if (docLower && docLower.includes(t)) { termScore += isCjkTerm ? (cjkMatchedTerms === 0 ? 12 : 4) : 10; hit = true; }
       const bodyOcc = lowerBody.split(t).length - 1;
-      if (bodyOcc > 0) { termScore += Math.min(12, 3 * Math.log1p(bodyOcc)); hit = true; }
-      if (hit) matchedTerms++;
-      score += termScore * idf * scarcity;
+      if (bodyOcc > 0) {
+        const bodyAdd = isCjkTerm && cjkMatchedTerms > 0 ? Math.min(5, 1.5 * Math.log1p(bodyOcc)) : Math.min(12, 3 * Math.log1p(bodyOcc));
+        termScore += bodyAdd;
+        hit = true;
+      }
+      if (hit) {
+        if (isCjkTerm) cjkMatchedTerms++;
+        else asciiMatchedTerms++;
+      }
+      const contrib = termScore * idf * scarcity;
+      if (isCjkTerm) {
+        const cap = 48;
+        const delta = Math.max(0, Math.min(contrib, cap - cjkTermScoreAccum));
+        score += delta;
+        cjkTermScoreAccum += delta;
+      } else {
+        score += contrib;
+      }
     }
 
+    const matchedTerms = asciiMatchedTerms + Math.min(2, cjkMatchedTerms);
     if (matchedTerms >= 2) {
       score *= 1 + 0.35 * (matchedTerms - 1);
     }
@@ -2785,105 +3249,6 @@ function assembleContextSliceXml(opts) {
 }
 `;
 
-const CJK_MULTILINGUAL_WORDS = {
-  // Auth / Login (Traditional, Simplified, Japanese, Korean)
-  "登": ["login", "auth", "verify", "signin"],
-  "入": ["login", "enter", "init"],
-  "登录": ["login", "signin", "auth"],
-  "登入": ["login", "signin", "auth"],
-  "ログイン": ["login", "signin"],
-  "로그인": ["login", "signin"],
-  "认证": ["auth", "verify", "authentication"],
-  "認證": ["auth", "verify", "authentication"],
-  "認証": ["auth", "authentication"],
-  "인증": ["auth", "authentication"],
-  "验证": ["verify", "validate"],
-  "驗證": ["verify", "validate"],
-  "検証": ["verify", "validate"],
-  "검증": ["verify", "validate"],
-  "權限": ["permission", "role", "authz"],
-  "权限": ["permission", "role", "authz"],
-  "権限": ["permission", "role"],
-  "권한": ["permission", "role"],
-  "令牌": ["token", "jwt"],
-  "權杖": ["token", "jwt"],
-  "トークン": ["token"],
-  "토큰": ["token"],
-
-  // Parse / Code / Data
-  "解析": ["parse", "analyze"],
-  "解": ["decode", "parse"],
-  "析": ["analyze", "parse"],
-  "パース": ["parse"],
-  "파싱": ["parse"],
-  "数据": ["data"],
-  "數據": ["data"],
-  "データ": ["data"],
-  "데이터": ["data"],
-  "結構": ["struct", "structure"],
-  "结构": ["struct", "structure"],
-  "構造": ["struct", "structure"],
-  "구조": ["struct", "structure"],
-
-  // API / Interface / Service
-  "接口": ["api", "interface"],
-  "介面": ["api", "interface"],
-  "インターフェース": ["interface", "api"],
-  "인터페이스": ["interface", "api"],
-  "服务": ["service"],
-  "服務": ["service"],
-  "サービス": ["service"],
-  "서비스": ["service"],
-  "路由": ["router", "route"],
-  "路徑": ["path", "route"],
-  "路径": ["path", "route"],
-  "ルート": ["route", "router"],
-  "라우트": ["route", "router"],
-
-  // Database / Cache / Storage
-  "數據庫": ["database", "db"],
-  "数据库": ["database", "db"],
-  "データベース": ["database", "db"],
-  "데이터베이스": ["database", "db"],
-  "緩存": ["cache"],
-  "缓存": ["cache"],
-  "キャッシュ": ["cache"],
-  "캐시": ["cache"],
-  "存儲": ["store", "storage"],
-  "存储": ["store", "storage"],
-  "ストレージ": ["storage"],
-  "스토리지": ["storage"],
-
-  // Config / Setting / Env
-  "配置": ["config", "configuration"],
-  "設定": ["config", "setup", "setting"],
-  "設定ファイル": ["config"],
-  "설정": ["config", "setting"],
-  "環境": ["env", "environment"],
-  "环境": ["env", "environment"],
-  "환경": ["env", "environment"],
-
-  // Error / Log / Debug / Test
-  "錯誤": ["error", "exception"],
-  "错误": ["error", "exception"],
-  "エラー": ["error"],
-  "에러": ["error"],
-  "異常": ["exception", "error"],
-  "异常": ["exception", "error"],
-  "日誌": ["log", "logger"],
-  "日志": ["log", "logger"],
-  "ログ": ["log"],
-  "로그": ["log"],
-  "調試": ["debug"],
-  "调试": ["debug"],
-  "デバッグ": ["debug"],
-  "디버그": ["debug"],
-  "測試": ["test", "spec"],
-  "测试": ["test", "spec"],
-  "テスト": ["test"],
-  "테스트": ["test"],
-};
-
 export function generateCliScript(config: Partial<GeneratorConfig> = {}): string {
   const safeQuery = (config.query || '').replace(/"/g, '\\"');
   const budgetTokens = config.budgetTokens || 32768;
@@ -2897,71 +3262,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 ${SHARED_SLICER_HELPERS_SOURCE}
-
-const CJK_RE = /[一-鿿぀-ゟ゠-ヿ가-힯]/;
-const CJK_RUN_RE = new RegExp('[一-鿿぀-ゟ゠-ヿ가-힯]+', 'g');
-const CJK_WORDS = ${JSON.stringify(CJK_MULTILINGUAL_WORDS, null, 2)};
-const EN_CJK = {};
-for (const zh in CJK_WORDS) { for (const en of CJK_WORDS[zh]) { if (!EN_CJK[en]) EN_CJK[en] = []; EN_CJK[en].push(zh); } }
-function containsCJK(s) { return CJK_RE.test(s); }
-function tokenizeCJK2gram(text) {
-  const runs = String(text || '').match(CJK_RUN_RE) || [];
-  const out = [];
-  for (const run of runs) {
-    let i = 0;
-    while (i < run.length) {
-      if (i + 1 < run.length) { out.push(run[i] + run[i + 1]); i += 2; }
-      else { out.push(run[i]); i += 1; }
-    }
-  }
-  return out;
-}
-function bilingualLookup(term) {
-  const out = [];
-  if (CJK_WORDS[term]) out.push(...CJK_WORDS[term]);
-  if (EN_CJK[term]) out.push(...EN_CJK[term]);
-  return out;
-}
-function expandQueryTerms(query) {
-  const trimmed = String(query || '').trim();
-  if (!trimmed) return [];
-  const q = trimmed.toLowerCase();
-  const terms = new Set();
-  const asciiParts = q.match(/[a-z0-9_]+(?:[.-][a-z0-9_]+)*/g) || [];
-  for (const p of asciiParts) {
-    if (p.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(p)) {
-      terms.add(p);
-      if (/^v\\d/.test(p) && p.length >= 3) terms.add(p.slice(1));
-      if (p.includes('.') || p.includes('-')) {
-        for (const sub of p.split(/[.-]/)) {
-          if (sub.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(sub)) terms.add(sub);
-        }
-      }
-      for (const t of bilingualLookup(p)) terms.add(t);
-    }
-  }
-  if (containsCJK(trimmed)) {
-    const cleanedCjk = trimmed.replace(ZH_CONVERSATIONAL_STOPWORDS_RE, ' ');
-    if (containsCJK(cleanedCjk)) {
-      for (const gram of tokenizeCJK2gram(cleanedCjk)) {
-        terms.add(gram);
-        for (const t of bilingualLookup(gram)) terms.add(t);
-      }
-      for (const run of cleanedCjk.match(CJK_RUN_RE) || []) {
-        terms.add(run);
-        for (const t of bilingualLookup(run)) terms.add(t);
-      }
-    }
-  }
-  const snapshot = [...terms];
-  for (const term of snapshot) {
-    for (const t of bilingualLookup(term)) terms.add(t);
-  }
-  // Filter pure syntax keywords (class, def, function...) whenever non-syntax identifiers exist
-  const collected = [...terms].filter(Boolean);
-  const nonSyntax = collected.filter((t) => !SYNTAX_NOISE_WORDS.has(t));
-  return nonSyntax.length > 0 ? nonSyntax : collected;
-}
 
 const args = process.argv.slice(2);
 if (args.includes('--version') || args.includes('-v')) {
@@ -2977,7 +3277,8 @@ if (args.includes('--help') || args.includes('-h')) {
     '  --budget <num>     Max token budget (default: ${budgetTokens})\\n' +
     '  --exclude <globs>  Glob patterns to exclude (repeatable or comma-separated, e.g. "*.md,*_enhanced.html")\\n' +
     '  -v, --version      Show version\\n' +
-    '  -h, --help         Show help\\n'
+    '  -h, --help         Show help\\n\\n' +
+    'Hybrid Query Tip:\\n  When querying from any non-English prompt, combine native keywords (for comments/docstrings) with inferred English technical/symbol terms (e.g. "認證 auth login verifyToken" or "авторизация auth token").\\n'
   );
   process.exit(0);
 }
@@ -3105,188 +3406,7 @@ function walk(dir, acc = []) {
 }
 
 
-function maskCommentsAndStrings(code) {
-  return code
-    .replace(/\\/\\*[\\s\\S]*?\\*\\//g, (m) => m.replace(/[^\\n]/g, ' '))
-    .replace(/\\/\\/.*$/gm, (m) => ' '.repeat(m.length))
-    .replace(/#.*$/gm, (m) => ' '.repeat(m.length))
-    .replace(/\`(?:\\\\[\\s\\S]|[^\`\\\\])*\`/g, (m) => m.replace(/[^\\n]/g, ' '))
-    .replace(/"(?:\\\\.|[^"\\\\])*"/g, (m) => ' '.repeat(m.length))
-    .replace(/'(?:\\\\.|[^'\\\\])*'/g, (m) => ' '.repeat(m.length));
-}
-
-function findBraceEnd(lines, startIdx) {
-  const maskedLines = maskCommentsAndStrings(lines.slice(startIdx).join('\\n')).split('\\n');
-  let depth = 0, opened = false, endRel = 0;
-  for (let j = 0; j < maskedLines.length; j++) {
-    const line = maskedLines[j];
-    for (let k = 0; k < line.length; k++) {
-      const ch = line[k];
-      if (ch === '{') { depth++; opened = true; }
-      else if (ch === '}') depth--;
-    }
-    endRel = j;
-    if (opened && depth <= 0) break;
-    if (!opened && line.trim().endsWith(';')) break;
-  }
-  return startIdx + endRel;
-}
-
-function extractBlocks(code, ext, fileName) {
-  const e = (ext || '').toLowerCase();
-  const targetName = fileName || ('file' + e);
-  const extOrName = e ? ('file' + e) : targetName;
-  if (DOC_EXT_RE.test(extOrName)) {
-    return extractMarkdownFencedBlocks(code, targetName, extractBlocks);
-  }
-  if (PLAIN_TEXT_CONFIG_EXT_RE.test(extOrName)) {
-    const cfgLines = code.split('\\n');
-    const name = path.basename(targetName);
-    const skeleton = cfgLines.length > 25 ? cfgLines.slice(0, 20).join('\\n') + \`\\n/* ... \${cfgLines.length - 20} lines folded ... */\` : code;
-    return cfgLines.length > 0 ? [{ name, kind: 'module', startLine: 1, endLine: cfgLines.length, full: code, skeleton }] : [];
-  }
-  if (e === '.html' || e === '.htm' || e === '.xhtml') {
-    const htmlBlocks = extractHtmlBlocks(code, fileName, (innerCode, innerExt) => extractBlocks(innerCode, innerExt || '.js', 'inline' + (innerExt || '.js')));
-    if (htmlBlocks && htmlBlocks.length > 0) return htmlBlocks;
-  }
-  const lines = code.split('\\n');
-  const blocks = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('/*')) continue;
-
-    let name = null;
-    let kind = 'function';
-    let m = null;
-
-    if (e === '.py' || e === '.pyw') {
-      const pyRes = extractPythonBlocks(lines, i);
-      if (pyRes) {
-        blocks.push(...pyRes.blocks);
-        i = pyRes.endIdx;
-        continue;
-      }
-    }
-
-    if (e === '.go') {
-      m = line.match(/^func\\s+(?:\\([^)]+\\)\\s+)?([A-Za-z0-9_]+)/);
-      if (m) {
-        name = m[1];
-        kind = 'function';
-        const end = findBraceEnd(lines, i);
-        const full = lines.slice(i, end + 1).join('\\n');
-        const sigIdx = full.indexOf('{');
-        const skeleton = (sigIdx === -1 || end - i < 3) ? full : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-        blocks.push({ name, kind, startLine: i + 1, endLine: end + 1, full, skeleton });
-        i = end;
-        continue;
-      }
-    }
-
-    if (e === '.rs') {
-      m = line.match(/^(?:pub(?:\\([^)]+\\))?\\s+)?(?:async\\s+)?(fn|struct|enum|impl|trait)\\s+([A-Za-z0-9_]+)/);
-      if (m) {
-        kind = m[1];
-        name = m[2];
-        const end = findBraceEnd(lines, i);
-        const full = lines.slice(i, end + 1).join('\\n');
-        const sigIdx = full.indexOf('{');
-        const skeleton = (sigIdx === -1 || end - i < 3) ? full : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-        blocks.push({ name, kind, startLine: i + 1, endLine: end + 1, full, skeleton });
-        if (kind !== 'impl') i = end;
-        continue;
-      }
-    }
-
-    if (e === '.java' || e === '.kt' || e === '.kts' || e === '.cs') {
-      m = line.match(/^(?:\\s)*(?:public|private|protected|internal|static|final|async|override|abstract|default|native|synchronized|\\s)+[\\w<>\\[\\],\\s]+\\s+([A-Za-z0-9_]+)\\s*\\(/);
-      if (!m) {
-        m = line.match(/^(?:\\s)*(?:public|private|protected|internal|static|final|abstract|\\s)*(class|interface|record|enum|struct)\\s+([A-Za-z0-9_]+)/);
-        if (m) { kind = m[1]; name = m[2]; }
-      } else {
-        name = m[1]; kind = 'method';
-      }
-      if (name) {
-        const end = findBraceEnd(lines, i);
-        const full = lines.slice(i, end + 1).join('\\n');
-        const sigIdx = full.indexOf('{');
-        const skeleton = (sigIdx === -1 || end - i < 3) ? full : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-        blocks.push({ name, kind, startLine: i + 1, endLine: end + 1, full, skeleton });
-        if (kind !== 'class') i = end;
-        continue;
-      }
-    }
-
-    if (e === '.c' || e === '.h' || e === '.cpp' || e === '.hpp' || e === '.cc' || e === '.cxx') {
-      m = line.match(/^(?:class|struct|enum)\\s+([A-Za-z0-9_]+)/);
-      if (m) {
-        kind = 'class'; name = m[1];
-      } else {
-        m = line.match(/^(?:(?:inline|static|virtual|explicit|constexpr|friend)\\s+)*[\\w:*&<>\\[\\]\\s]+\\s+([A-Za-z0-9_]+)\\s*\\([^;)]*\\)\\s*(?:const)?\\s*(?:noexcept)?\\s*\\{?/);
-        if (m && !line.includes('return ') && !line.includes('typedef ')) { name = m[1]; kind = 'function'; }
-      }
-      if (name) {
-        const end = findBraceEnd(lines, i);
-        const full = lines.slice(i, end + 1).join('\\n');
-        const sigIdx = full.indexOf('{');
-        const skeleton = (sigIdx === -1 || end - i < 3) ? full : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-        blocks.push({ name, kind, startLine: i + 1, endLine: end + 1, full, skeleton });
-        if (kind !== 'class' && kind !== 'struct') i = end;
-        continue;
-      }
-    }
-
-    m = line.match(/^(?:export\\s+(?:default\\s+)?)?(?:async\\s+)?(function|class|interface|type|enum|const)\\s+([A-Za-z0-9_$]+)/);
-    if (!m) {
-      m = line.match(/^(?:(?:public|protected|private|static|final|abstract)\\s+)*(?:function|func)\\s+([A-Za-z0-9_$]+)/);
-      if (m) { name = m[1]; kind = 'function'; }
-    } else {
-      name = m[2]; kind = m[1];
-    }
-
-    if (name) {
-      const isStmtOnly = kind === 'const' || (kind === 'type' && !line.includes('{'));
-      const end = isStmtOnly ? findStatementEndLine(lines, i, 'ts') : findBraceEnd(lines, i);
-      const full = lines.slice(i, end + 1).join('\\n');
-      const sigIdx = full.indexOf('{');
-      const isShortConst = kind === 'const' && (end - i + 1) <= 10 && !full.includes('=>');
-      const skeleton = (kind === 'interface' || kind === 'type' || isShortConst || sigIdx === -1 || end - i < 4)
-        ? full
-        : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-      const isExported = line.startsWith('export ');
-      blocks.push({ name, kind, exported: isExported, startLine: i + 1, endLine: end + 1, full, skeleton });
-      if (kind === 'class' && /\\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(e)) {
-        const classMembers = extractTsClassMembers(lines, i, end, isExported, maskCommentsAndStrings, findBraceEnd, findStatementEndLine);
-        if (classMembers.length > 0) blocks.push(...classMembers);
-        i = end;
-      } else if (kind !== 'class' && kind !== 'module') {
-        i = end;
-      }
-    }
-  }
-
-  const topConsts = extractTopLevelConstants(code, e, blocks);
-  if (topConsts.length > 0) {
-    blocks.push(...topConsts);
-    blocks.sort((a, b) => a.startLine - b.startLine);
-  }
-
-  if (blocks.length === 0 && lines.length > 0) {
-    const name = path.basename(fileName || ('file' + e));
-    const full = code;
-    const skeleton = lines.length > 25 ? lines.slice(0, 20).join('\\n') + \`\\n/* ... \${lines.length - 20} lines folded ... */\` : full;
-    blocks.push({ name, kind: 'module', startLine: 1, endLine: lines.length, full, skeleton });
-  }
-  for (const b of blocks) {
-    if (b.kind !== 'module' && !String(b.name || '').startsWith('<') && !b.defStrength) {
-      b.defStrength = 'parsed';
-    }
-  }
-  return blocks;
-}
-
+${SHARED_FALLBACK_EXTRACTOR_SOURCE}
 ${EXTRACT_FILE_HEADER_SOURCE}
 ${EXTRACT_FOOTER_AND_CONST_SOURCE}
 
@@ -3378,14 +3498,16 @@ export function generateZeroMcpDesktopConfig(config: Partial<GeneratorConfig> = 
   const budgetTokens = config.budgetTokens || 32768;
   const toolDir = normalizeToolDir(config.toolDir);
   const cliPath = `${toolDir}/ctxslice.mjs`;
-  const microRule = `# Global Rule:
-When inspecting, debugging, or modifying code in ANY project, ALWAYS run \`node ${cliPath} "<keywords>"\` via bash/terminal in the current working directory first BEFORE reading raw files.`;
+  const microRule = `# Global Rule (AGENTS.md / CLAUDE.md):
+When inspecting, debugging, or modifying code in ANY project, ALWAYS run \`node ${cliPath} "<keywords>"\` via bash/terminal in the current working directory first BEFORE reading raw files.
+- **Mandatory Multilingual Expansion**: ContextSlice uses Universal Unicode script segmentation without hardcoded translation dictionaries. When querying from any non-English prompt (Chinese, Japanese, Korean, Russian, Spanish, French, German, Vietnamese, etc.), AI callers MUST automatically expand the query by combining the user's native keywords (for localized comments/docstrings) with inferred English code identifiers and technical terms (e.g. \`"用戶認證 auth login verifyToken"\`, \`"データベース schema migration"\`, or \`"авторизация auth token"\`).`;
 
   const piSkill = `---
 name: context-slice
 description: Global out-of-band multi-language structural code slicing for any active project
 ---
-Run \`node ${cliPath} "$ARGUMENTS" --budget ${budgetTokens}\` via bash in the current project directory.`;
+Run \`node ${cliPath} "$ARGUMENTS" --budget ${budgetTokens}\` via bash in the current project directory.
+Mandatory Multilingual Expansion: When querying from any non-English prompt, AI callers MUST combine native keywords (matching comments/docstrings) with inferred English technical/symbol terms (e.g. \`"認證 auth verifyToken"\`).`;
 
   const watchCommand = `node ${cliPath} "${safeQuery}" --budget ${budgetTokens}`;
 
@@ -3428,70 +3550,6 @@ const MAX_INLINE_CHARS = ${maxInlineChars};
 
 ${SHARED_SLICER_HELPERS_SOURCE}
 
-const CJK_RE = /[一-鿿぀-ゟ゠-ヿ가-힯]/;
-const CJK_RUN_RE = new RegExp('[一-鿿぀-ゟ゠-ヿ가-힯]+', 'g');
-const CJK_WORDS = ${JSON.stringify(CJK_MULTILINGUAL_WORDS, null, 2)};
-const EN_CJK = {};
-for (const zh in CJK_WORDS) { for (const en of CJK_WORDS[zh]) { if (!EN_CJK[en]) EN_CJK[en] = []; EN_CJK[en].push(zh); } }
-function containsCJK(s) { return CJK_RE.test(s); }
-function tokenizeCJK2gram(text) {
-  const runs = String(text || '').match(CJK_RUN_RE) || [];
-  const out = [];
-  for (const run of runs) {
-    let i = 0;
-    while (i < run.length) {
-      if (i + 1 < run.length) { out.push(run[i] + run[i + 1]); i += 2; }
-      else { out.push(run[i]); i += 1; }
-    }
-  }
-  return out;
-}
-function bilingualLookup(term) {
-  const out = [];
-  if (CJK_WORDS[term]) out.push(...CJK_WORDS[term]);
-  if (EN_CJK[term]) out.push(...EN_CJK[term]);
-  return out;
-}
-function expandQueryTerms(query) {
-  const trimmed = String(query || '').trim();
-  if (!trimmed) return [];
-  const q = trimmed.toLowerCase();
-  const terms = new Set();
-  const asciiParts = q.match(/[a-z0-9_]+(?:[.-][a-z0-9_]+)*/g) || [];
-  for (const p of asciiParts) {
-    if (p.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(p)) {
-      terms.add(p);
-      if (/^v\\d/.test(p) && p.length >= 3) terms.add(p.slice(1));
-      if (p.includes('.') || p.includes('-')) {
-        for (const sub of p.split(/[.-]/)) {
-          if (sub.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(sub)) terms.add(sub);
-        }
-      }
-      for (const t of bilingualLookup(p)) terms.add(t);
-    }
-  }
-  if (containsCJK(trimmed)) {
-    const cleanedCjk = trimmed.replace(ZH_CONVERSATIONAL_STOPWORDS_RE, ' ');
-    if (containsCJK(cleanedCjk)) {
-      for (const gram of tokenizeCJK2gram(cleanedCjk)) {
-        terms.add(gram);
-        for (const t of bilingualLookup(gram)) terms.add(t);
-      }
-      for (const run of cleanedCjk.match(CJK_RUN_RE) || []) {
-        terms.add(run);
-        for (const t of bilingualLookup(run)) terms.add(t);
-      }
-    }
-  }
-  const snapshot = [...terms];
-  for (const term of snapshot) {
-    for (const t of bilingualLookup(term)) terms.add(t);
-  }
-  const collected = [...terms].filter(Boolean);
-  const nonSyntax = collected.filter((t) => !SYNTAX_NOISE_WORDS.has(t));
-  return nonSyntax.length > 0 ? nonSyntax : collected;
-}
-
 const TOOL_DEF = {
   name: 'get_context_slice',
   description: 'PRIMARY code-reading tool (${APP_VERSION}) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, Parameter Validation, and Dual-State File Tree.',
@@ -3500,7 +3558,7 @@ const TOOL_DEF = {
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Task or symbol keywords (Supports CJK + bilingual matching). Absent/null query on a directory returns a <parameter_error>; pass "" explicitly for a repository file-tree overview, or omit/pass "" when targeting a single file for a direct single-file slice (or outline-first map when oversized).' },
+      query: { type: 'string', description: 'Task or symbol keywords (Universal Unicode across CJK/Kana/Hangul/Thai + all space-delimited scripts). MANDATORY FOR AI AGENT CALLERS: When the user prompt is in any non-English language (Traditional/Simplified Chinese, Japanese, Korean, Russian, Spanish, French, German, Vietnamese, etc.), you MUST automatically expand the query by appending the corresponding English code identifiers, technical keywords, and candidate symbol names alongside the original native terms (e.g. "使用者登入 令牌驗證 auth login verifyToken session" or "авторизация пользователя user auth login token"). This ensures simultaneous matching against localized comments/docstrings and English code identifiers. Absent/null query on a directory returns a <parameter_error>; pass "" explicitly for a repository file-tree overview, or omit/pass "" when targeting a single file for a direct single-file slice (or outline-first map when oversized).' },
       projectPath: { type: 'string', description: 'Required. Absolute path to target project directory or single file. Absent/null projectPath returns a <parameter_error> (does not fall back to server cwd).' },
       subPath: { type: 'string', description: 'Optional sub-directory or single file path relative to projectPath (e.g. src/auth or index.html)' },
       budget: { type: 'number', description: 'Max token budget (default ${budgetTokens}, capped by ${maxInlineChars} inline chars)' },
@@ -3697,7 +3755,7 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
       const bodyCap = m.captures.find((c) => c.name === 'body');
       const nameCap = m.captures.find((c) => c.name === 'name');
       if (!bodyCap || !nameCap) continue;
-      const startLine = bodyCap.node.startPosition.row + 1;
+      const rawStartLine = bodyCap.node.startPosition.row + 1;
       const endLine = bodyCap.node.endPosition.row + 1;
       const rawName = String(nameCap.node.text || '').trim();
       if (!rawName) continue;
@@ -3727,6 +3785,29 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
         }
       }
 
+      let decStartLine = rawStartLine;
+      if (langName === 'python') {
+        const declIndent = (lines[rawStartLine - 1].match(/^\\s*/) || [''])[0].length;
+        let decIdx = rawStartLine - 1;
+        while (
+          decIdx > 0 &&
+          lines[decIdx - 1].trimStart().startsWith('@') &&
+          (lines[decIdx - 1].match(/^\\s*/) || [''])[0].length === declIndent
+        ) {
+          decIdx--;
+        }
+        decStartLine = decIdx + 1;
+      }
+
+      const leading = extractLeadingDoc(lines, decStartLine);
+      const startLine = leading.docStartLine;
+      let bodyDoc = '';
+      if (langName === 'python') {
+        const sigEndIdx = findPythonSignatureEndIdx(lines, rawStartLine - 1);
+        bodyDoc = extractPythonBodyDocstring(lines, sigEndIdx, endLine - 1);
+      }
+      const docComment = [leading.doc, bodyDoc].filter(Boolean).join('\\n');
+
       const key = name + '@' + startLine + '-' + endLine;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -3735,21 +3816,22 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
       let skeleton = full;
       if (langName === 'python' && kind === 'class') {
         skeleton = buildPythonClassSkeleton(full, startLine);
-      } else if (endLine - startLine >= 3) {
+      } else if (endLine - rawStartLine >= 3) {
         if (langName === 'python') {
-          const sigEndIdx = findPythonSignatureEndIdx(lines, startLine - 1);
-          const indentStr = (lines[startLine - 1].match(/^\\s*/) || [''])[0];
+          const sigEndIdx = findPythonSignatureEndIdx(lines, rawStartLine - 1);
+          const indentStr = (lines[rawStartLine - 1].match(/^\\s*/) || [''])[0];
           const sigText = lines.slice(startLine - 1, sigEndIdx + 1).join('\\n');
           const foldedLines = Math.max(1, endLine - (sigEndIdx + 1));
           skeleton = foldedLines > 2 ? \`\${sigText}\\n\${indentStr}    # ... \${foldedLines} lines folded\` : full;
         } else {
-          const sigIdx = full.indexOf('{');
+          const declOffset = lines.slice(startLine - 1, rawStartLine - 1).join('\\n').length;
+          const sigIdx = full.indexOf('{', declOffset);
           if (sigIdx !== -1 && kind !== 'interface') {
-            skeleton = full.slice(0, sigIdx).trim() + \` { /* ... \${endLine - startLine - 1} lines folded */ }\`;
+            skeleton = full.slice(0, sigIdx).trim() + \` { /* ... \${endLine - rawStartLine - 1} lines folded */ }\`;
           }
         }
       }
-      blocks.push({ name, kind, startLine, endLine, full, skeleton, defStrength: 'parsed' });
+      blocks.push({ name, kind, startLine, endLine, full, skeleton, docComment, defStrength: 'parsed' });
     }
 
     // Extract TS/JS class field arrow functions & function expressions inside class_body
@@ -3805,15 +3887,18 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
             const rawFieldName = nameNode ? String(nameNode.text || '').trim().replace(/^#/, '') : '';
             if (!rawFieldName) continue;
 
-            const startLine = fieldNode.startPosition.row + 1;
+            const rawStartLine = fieldNode.startPosition.row + 1;
             const endLine = fieldNode.endPosition.row + 1;
+            const leading = extractLeadingDoc(lines, rawStartLine);
+            const startLine = leading.docStartLine;
+            const docComment = leading.doc;
             const key = rawFieldName + '@' + startLine + '-' + endLine;
             if (seen.has(key)) continue;
             seen.add(key);
 
             const full = lines.slice(startLine - 1, endLine).join('\\n');
             let skeleton = full;
-            if (endLine - startLine >= 3) {
+            if (endLine - rawStartLine >= 3) {
               const fnBody = valNode.childForFieldName ? valNode.childForFieldName('body') : null;
               if (fnBody && fnBody.type === 'statement_block') {
                 const bodyRow = fnBody.startPosition.row;
@@ -3826,13 +3911,14 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
                   skeleton = sigPrefix + \` { /* ... \${foldedLines} lines folded */ }\`;
                 }
               } else {
-                const sigIdx = full.indexOf('{');
+                const declOffset = lines.slice(startLine - 1, rawStartLine - 1).join('\\n').length;
+                const sigIdx = full.indexOf('{', declOffset);
                 if (sigIdx !== -1) {
-                  skeleton = full.slice(0, sigIdx).trim() + \` { /* ... \${endLine - startLine - 1} lines folded */ }\`;
+                  skeleton = full.slice(0, sigIdx).trim() + \` { /* ... \${endLine - rawStartLine - 1} lines folded */ }\`;
                 }
               }
             }
-            blocks.push({ name: rawFieldName, kind: 'method', startLine, endLine, full, skeleton, defStrength: 'parsed' });
+            blocks.push({ name: rawFieldName, kind: 'method', startLine, endLine, full, skeleton, docComment, defStrength: 'parsed' });
           }
           continue;
         }
@@ -3855,215 +3941,7 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
   }
 }
 
-function maskCommentsAndStrings(code) {
-  return code
-    .replace(/\\/\\*[\\s\\S]*?\\*\\//g, (m) => m.replace(/[^\\n]/g, ' '))
-    .replace(/\\/\\/.*$/gm, (m) => ' '.repeat(m.length))
-    .replace(/#.*$/gm, (m) => ' '.repeat(m.length))
-    .replace(/\`(?:\\\\[\\s\\S]|[^\`\\\\])*\`/g, (m) => m.replace(/[^\\n]/g, ' '))
-    .replace(/"(?:\\\\.|[^"\\\\])*"/g, (m) => ' '.repeat(m.length))
-    .replace(/'(?:\\\\.|[^'\\\\])*'/g, (m) => ' '.repeat(m.length));
-}
-
-// 狀態機括號匹配器：計算括號深度前先以遮罩演算法屏蔽單行註解、多行註解與字串字面量（保留換行符號）
-function findBraceEnd(lines, startIdx) {
-  const maskedLines = maskCommentsAndStrings(lines.slice(startIdx).join('\\n')).split('\\n');
-  let depth = 0, opened = false, endRel = 0;
-  for (let j = 0; j < maskedLines.length; j++) {
-    const line = maskedLines[j];
-    for (let k = 0; k < line.length; k++) {
-      const ch = line[k];
-      if (ch === '{') { depth++; opened = true; }
-      else if (ch === '}') depth--;
-    }
-    endRel = j;
-    if (opened && depth <= 0) break;
-    if (!opened && line.trim().endsWith(';')) break;
-  }
-  return startIdx + endRel;
-}
-
-// 支援 Go, Rust, Java, Kotlin, C#, C++, Python, HTML, TS/JS 之多語言區塊提取器 (Offline Fallback)
-function extractBlocks(code, ext, fileName) {
-  const e = (ext || '').toLowerCase();
-  const targetName = fileName || ('file' + e);
-  const extOrName = e ? ('file' + e) : targetName;
-  if (DOC_EXT_RE.test(extOrName)) {
-    return extractMarkdownFencedBlocks(code, targetName, extractBlocks);
-  }
-  if (PLAIN_TEXT_CONFIG_EXT_RE.test(extOrName)) {
-    const cfgLines = code.split('\\n');
-    const name = path.basename(targetName);
-    const skeleton = cfgLines.length > 25
-      ? cfgLines.slice(0, 20).join('\\n') + \`\\n/* ... \${cfgLines.length - 20} lines folded ... */\`
-      : code;
-    return cfgLines.length > 0 ? [{ name, kind: 'module', startLine: 1, endLine: cfgLines.length, full: code, skeleton }] : [];
-  }
-  if (e === '.html' || e === '.htm' || e === '.xhtml') {
-    const htmlBlocks = extractHtmlBlocks(code, fileName, (innerCode, innerExt) => extractBlocks(innerCode, innerExt || '.js', 'inline' + (innerExt || '.js')));
-    if (htmlBlocks && htmlBlocks.length > 0) return htmlBlocks;
-  }
-  const lines = code.split('\\n');
-  const blocks = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('/*')) continue;
-
-    let name = null;
-    let kind = 'function';
-    let m = null;
-
-    if (e === '.py' || e === '.pyw') {
-      const pyRes = extractPythonBlocks(lines, i);
-      if (pyRes) {
-        blocks.push(...pyRes.blocks);
-        i = pyRes.endIdx;
-        continue;
-      }
-    }
-
-    if (e === '.go') {
-      m = line.match(/^func\\s+(?:\\([^)]+\\)\\s+)?([A-Za-z0-9_]+)/);
-      if (m) {
-        name = m[1];
-        kind = 'function';
-        const end = findBraceEnd(lines, i);
-        const full = lines.slice(i, end + 1).join('\\n');
-        const sigIdx = full.indexOf('{');
-        const skeleton = (sigIdx === -1 || end - i < 3)
-          ? full
-          : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-        blocks.push({ name, kind, startLine: i + 1, endLine: end + 1, full, skeleton });
-        i = end;
-        continue;
-      }
-    }
-
-    if (e === '.rs') {
-      m = line.match(/^(?:pub(?:\\([^)]+\\))?\\s+)?(?:async\\s+)?(fn|struct|enum|impl|trait)\\s+([A-Za-z0-9_]+)/);
-      if (m) {
-        kind = m[1];
-        name = m[2];
-        const end = findBraceEnd(lines, i);
-        const full = lines.slice(i, end + 1).join('\\n');
-        const sigIdx = full.indexOf('{');
-        const skeleton = (sigIdx === -1 || end - i < 3)
-          ? full
-          : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-        blocks.push({ name, kind, startLine: i + 1, endLine: end + 1, full, skeleton });
-        if (kind !== 'impl') i = end;
-        continue;
-      }
-    }
-
-    if (e === '.java' || e === '.kt' || e === '.kts' || e === '.cs') {
-      m = line.match(/^(?:\\s)*(?:public|private|protected|internal|static|final|async|override|abstract|default|native|synchronized|\\s)+[\\w<>\\[\\],\\s]+\\s+([A-Za-z0-9_]+)\\s*\\(/);
-      if (!m) {
-        m = line.match(/^(?:\\s)*(?:public|private|protected|internal|static|final|abstract|\\s)*(class|interface|record|enum|struct)\\s+([A-Za-z0-9_]+)/);
-        if (m) {
-          kind = m[1];
-          name = m[2];
-        }
-      } else {
-        name = m[1];
-        kind = 'method';
-      }
-      if (name) {
-        const end = findBraceEnd(lines, i);
-        const full = lines.slice(i, end + 1).join('\\n');
-        const sigIdx = full.indexOf('{');
-        const skeleton = (sigIdx === -1 || end - i < 3)
-          ? full
-          : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-        blocks.push({ name, kind, startLine: i + 1, endLine: end + 1, full, skeleton });
-        if (kind !== 'class') i = end;
-        continue;
-      }
-    }
-
-    if (e === '.c' || e === '.h' || e === '.cpp' || e === '.hpp' || e === '.cc' || e === '.cxx') {
-      m = line.match(/^(?:class|struct|enum)\\s+([A-Za-z0-9_]+)/);
-      if (m) {
-        kind = 'class';
-        name = m[1];
-      } else {
-        m = line.match(/^(?:(?:inline|static|virtual|explicit|constexpr|friend)\\s+)*[\\w:*&<>\\[\\]\\s]+\\s+([A-Za-z0-9_]+)\\s*\\([^;)]*\\)\\s*(?:const)?\\s*(?:noexcept)?\\s*\\{?/);
-        if (m && !line.includes('return ') && !line.includes('typedef ')) {
-          name = m[1];
-          kind = 'function';
-        }
-      }
-      if (name) {
-        const end = findBraceEnd(lines, i);
-        const full = lines.slice(i, end + 1).join('\\n');
-        const sigIdx = full.indexOf('{');
-        const skeleton = (sigIdx === -1 || end - i < 3)
-          ? full
-          : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-        blocks.push({ name, kind, startLine: i + 1, endLine: end + 1, full, skeleton });
-        if (kind !== 'class' && kind !== 'struct') i = end;
-        continue;
-      }
-    }
-
-    m = line.match(/^(?:export\\s+(?:default\\s+)?)?(?:async\\s+)?(function|class|interface|type|enum|const)\\s+([A-Za-z0-9_$]+)/);
-    if (!m) {
-      m = line.match(/^(?:(?:public|protected|private|static|final|abstract)\\s+)*(?:function|func)\\s+([A-Za-z0-9_$]+)/);
-      if (m) {
-        name = m[1];
-        kind = 'function';
-      }
-    } else {
-      name = m[2];
-      kind = m[1];
-    }
-
-    if (name) {
-      const isStmtOnly = kind === 'const' || (kind === 'type' && !line.includes('{'));
-      const end = isStmtOnly ? findStatementEndLine(lines, i, 'ts') : findBraceEnd(lines, i);
-      const full = lines.slice(i, end + 1).join('\\n');
-      const sigIdx = full.indexOf('{');
-      const isShortConst = kind === 'const' && (end - i + 1) <= 10 && !full.includes('=>');
-      const skeleton = (kind === 'interface' || kind === 'type' || isShortConst || sigIdx === -1 || end - i < 4)
-        ? full
-        : full.slice(0, sigIdx).trim() + \` { /* ... \${end - i - 1} lines folded */ }\`;
-      const isExported = line.startsWith('export ');
-      blocks.push({ name, kind, exported: isExported, startLine: i + 1, endLine: end + 1, full, skeleton });
-      if (kind === 'class' && /\\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(e)) {
-        const classMembers = extractTsClassMembers(lines, i, end, isExported, maskCommentsAndStrings, findBraceEnd, findStatementEndLine);
-        if (classMembers.length > 0) blocks.push(...classMembers);
-        i = end;
-      } else if (kind !== 'class' && kind !== 'module') {
-        i = end;
-      }
-    }
-  }
-
-  const topConsts = extractTopLevelConstants(code, e, blocks);
-  if (topConsts.length > 0) {
-    blocks.push(...topConsts);
-    blocks.sort((a, b) => a.startLine - b.startLine);
-  }
-
-  if (blocks.length === 0 && lines.length > 0) {
-    const name = path.basename(fileName || ('file' + e));
-    const full = code;
-    const skeleton = lines.length > 25
-      ? lines.slice(0, 20).join('\\n') + \`\\n/* ... \${lines.length - 20} lines folded ... */\`
-      : full;
-    blocks.push({ name, kind: 'module', startLine: 1, endLine: lines.length, full, skeleton });
-  }
-  for (const b of blocks) {
-    if (b.kind !== 'module' && !String(b.name || '').startsWith('<') && !b.defStrength) {
-      b.defStrength = 'parsed';
-    }
-  }
-
-  return blocks;
-}
-
+${SHARED_FALLBACK_EXTRACTOR_SOURCE}
 ${EXTRACT_FILE_HEADER_SOURCE}
 ${EXTRACT_FOOTER_AND_CONST_SOURCE}
 
@@ -4656,7 +4534,8 @@ mcp_servers:
     tools:
       include: ["get_context_slice"]`;
 
-  const autoInvokeRule = `When inspecting, debugging, or modifying code in any project folder, ALWAYS call the \`get_context_slice\` MCP tool first (passing \`projectPath\` and \`query\`) BEFORE reading raw files.`;
+  const autoInvokeRule = `When inspecting, debugging, or modifying code in any project folder, ALWAYS call the \`get_context_slice\` MCP tool first (passing \`projectPath\` and \`query\`) BEFORE reading raw files.
+- **Mandatory Multilingual Expansion**: ContextSlice uses Universal Unicode script segmentation without hardcoded dictionaries. When the user prompt is in any non-English language (Chinese, Japanese, Korean, Russian, Spanish, French, German, Vietnamese, etc.), the calling AI Agent MUST automatically expand the query by appending corresponding English code identifiers, technical terms, and candidate symbol names along with the original native terms (e.g. \`"用戶認證 auth login verifyToken"\` or \`"авторизация auth token"\`).`;
 
   const verifyCommand = `node -v && node -e "const s=require('child_process').spawnSync('node',['${mcpPath}'],{input:'{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"tools/list\\"}\\n',encoding:'utf8'});console.log(s.stdout||s.stderr)"`;
 

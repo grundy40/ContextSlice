@@ -1,5 +1,6 @@
 import { getMessages, Locale } from '../i18n';
 import { AstSymbolNode, ComputedNodePlan, DependencyEdge } from '../types/context';
+import { UNSEGMENTED_SCRIPT_RE } from './cjkTokenizer';
 
 export interface SemanticMatchInfo {
   nodeId: string;
@@ -9,71 +10,11 @@ export interface SemanticMatchInfo {
   matchedTerm?: string;
 }
 
-const BEHAVIOR_SYNONYM_GROUPS: Array<{ pattern: RegExp; terms: string[] }> = [
-  {
-    pattern: /雨刷|雨水|雨量|擋風玻璃|wiper|rain|windshield/i,
-    terms: ['wiper', 'wipers', 'windshield', 'rain', 'sweep', 'washer', 'intermittent', 'blade', 'mist'],
-  },
-  {
-    pattern: /馬達|驅動|轉速|開關|motor|drive|actuator|pwm/i,
-    terms: ['motor', 'drive', 'actuator', 'pwm', 'relay', 'switch', 'toggle', 'power', 'voltage'],
-  },
-  {
-    pattern: /感測|偵測|讀取|sensor|detect|sense/i,
-    terms: ['sensor', 'detect', 'sense', 'measure', 'sample', 'read', 'poll', 'signal', 'threshold'],
-  },
-  {
-    pattern: /速度|車速|節流|延遲|間隔|speed|interval|delay|throttle/i,
-    terms: ['speed', 'velocity', 'interval', 'delay', 'throttle', 'debounce', 'timer', 'tick', 'rate'],
-  },
-  {
-    pattern: /處理|控制|執行|管理|排程|process|handle|control|manage/i,
-    terms: ['handle', 'process', 'control', 'manage', 'execute', 'run', 'dispatch', 'orchestrate', 'update'],
-  },
-  {
-    pattern: /認證|登入|權限|帳號|token|auth|login|session/i,
-    terms: ['auth', 'login', 'logout', 'session', 'token', 'jwt', 'oauth', 'permission', 'role', 'guard'],
-  },
-  {
-    pattern: /快取|同步|儲存|記憶|cache|sync|store|persist/i,
-    terms: ['cache', 'sync', 'invalidate', 'revalidate', 'store', 'persist', 'storage', 'snapshot'],
-  },
-  {
-    pattern: /驗證|檢查|校驗|防呆|valid|check|verify/i,
-    terms: ['validate', 'verify', 'check', 'assert', 'guard', 'schema', 'sanitize', 'parse'],
-  },
-  {
-    pattern: /重試|錯誤|例外|復原|失敗|retry|error|recover|fallback/i,
-    terms: ['retry', 'error', 'exception', 'catch', 'recover', 'fallback', 'backoff', 'queue', 'fail'],
-  },
-  {
-    pattern: /訂單|結帳|購物車|庫存|折扣|付款|order|checkout|cart|stock|discount|pay/i,
-    terms: ['order', 'checkout', 'cart', 'inventory', 'stock', 'discount', 'coupon', 'payment', 'charge', 'price'],
-  },
-  {
-    pattern: /通知|推播|事件|日誌|紀錄|notify|event|log|audit/i,
-    terms: ['notify', 'webhook', 'alert', 'emit', 'event', 'dispatch', 'log', 'audit', 'track'],
-  },
-  {
-    pattern: /搜尋|過濾|查詢|比對|search|filter|query|match/i,
-    terms: ['search', 'filter', 'query', 'match', 'find', 'lookup', 'rank', 'score'],
-  },
-  {
-    pattern: /渲染|畫面|排版|繪製|圖表|render|draw|paint|layout|chart/i,
-    terms: ['render', 'draw', 'paint', 'layout', 'view', 'canvas', 'svg', 'chart', 'zoom', 'pan'],
-  },
-  {
-    pattern: /匯出|匯入|讀檔|下載|export|import|file|pdf/i,
-    terms: ['export', 'import', 'download', 'upload', 'read', 'write', 'file', 'pdf', 'stream'],
-  },
-  {
-    pattern: /連線|請求|網路|fetch|http|api|request|socket/i,
-    terms: ['fetch', 'request', 'response', 'api', 'http', 'client', 'endpoint', 'socket', 'connect'],
-  },
-];
+const MULTILINGUAL_GLUE_PATTERN =
+  /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|處理|邏輯|功能|程式|負責|相關|流程|[的了嗎呢啊吧著着過把被給跟與及做這那]|ですか|ますか|について|どのように|どうして|なぜ|ください|お願い|해주세요|하세요|입니다|습니다|어떻게|무엇/gu;
 
-const CHINESE_GLUE_PATTERN =
-  /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|處理|邏輯|功能|程式|負責|相關|流程|[的了嗎呢啊吧著着過把被給跟與及做這那]/g;
+const UNSEGMENTED_SCRIPT_CHUNK_RE =
+  /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]{2,}|[\u3040-\u309f]{2,}|[\u30a0-\u30ff\uff66-\uff9f]{2,}|[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]{2,}|[\u0e00-\u0e7f]{2,}/gu;
 
 const ENGLISH_CONVERSATIONAL_STOPWORDS = new Set([
   'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'am',
@@ -89,8 +30,8 @@ const ENGLISH_CONVERSATIONAL_STOPWORDS = new Set([
 
 function splitIdentifierWords(ident: string): string[] {
   return ident
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/[_\-./:]+/g, ' ')
+    .replace(/([0-9\p{Ll}])(\p{Lu})/gu, '$1 $2')
+    .replace(/[_\-./:]+/gu, ' ')
     .toLowerCase()
     .split(/\s+/)
     .filter((w) => w.length >= 2 && !ENGLISH_CONVERSATIONAL_STOPWORDS.has(w));
@@ -144,32 +85,38 @@ function extractQueryIntent(rawQuery: string): {
     return { rawLower: '', asciiTerms: [], cjkPhrases: [], expandedTerms: [] };
   }
 
-  const rawAsciiMatches = rawLower.match(/[a-z0-9_]+(?:[.-][a-z0-9_]+)*/g) ?? [];
-  const asciiSet = new Set<string>();
-  for (const part of rawAsciiMatches) {
+  // 1. Universal space-delimited words (Latin with diacritics, Cyrillic, Greek, Indonesian, Vietnamese, etc.)
+  // Uses \p{L}\p{M}\p{N}_ with /gu to prevent non-ASCII global words from being truncated or chopped into 2-grams.
+  const rawWordMatches = rawLower.match(/[\p{L}\p{M}\p{N}_]+(?:[.-][\p{L}\p{M}\p{N}_]+)*/gu) ?? [];
+  const wordSet = new Set<string>();
+  for (const part of rawWordMatches) {
+    if (UNSEGMENTED_SCRIPT_RE.test(part)) continue;
     if (part.length >= 2 && !ENGLISH_CONVERSATIONAL_STOPWORDS.has(part)) {
-      asciiSet.add(part);
+      wordSet.add(part);
       if (/^v\d/.test(part) && part.length >= 3) {
-        asciiSet.add(part.slice(1));
+        wordSet.add(part.slice(1));
       }
     }
     for (const w of splitIdentifierWords(part)) {
-      asciiSet.add(w);
+      if (!UNSEGMENTED_SCRIPT_RE.test(w)) {
+        wordSet.add(w);
+      }
     }
   }
   const SYNTAX_KEYWORDS = new Set([
     'class', 'def', 'function', 'func', 'fn', 'struct', 'interface', 'type', 'enum',
     'const', 'let', 'var', 'async', 'await', 'import', 'export', 'return',
   ]);
-  const allAscii = Array.from(asciiSet);
-  const nonSyntaxAscii = allAscii.filter((t) => !SYNTAX_KEYWORDS.has(t));
-  const asciiTerms = nonSyntaxAscii.length > 0 ? nonSyntaxAscii : allAscii;
+  const allWords = Array.from(wordSet);
+  const nonSyntaxWords = allWords.filter((t) => !SYNTAX_KEYWORDS.has(t));
+  const asciiTerms = nonSyntaxWords.length > 0 ? nonSyntaxWords : allWords;
 
-  // Extract CJK chunks after stripping generic conversational glue words
-  const strippedCjk = rawLower.replace(CHINESE_GLUE_PATTERN, ' ');
+  // 2. Unsegmented writing systems (CJK Han, Japanese Kana, Korean Hangul, Thai):
+  // Clean conversational glue, extract unsegmented script chunks >= 2, and produce sliding 2-grams.
+  const strippedMultilingual = rawLower.replace(MULTILINGUAL_GLUE_PATTERN, ' ');
   const cjkPhrases = Array.from(
     new Set(
-      (strippedCjk.match(/[\u4e00-\u9fff]{2,}/g) ?? []).flatMap((chunk) => {
+      (strippedMultilingual.match(UNSEGMENTED_SCRIPT_CHUNK_RE) ?? []).flatMap((chunk) => {
         if (chunk.length <= 2) return [chunk];
         const grams = [chunk];
         for (let i = 0; i <= chunk.length - 2; i++) {
@@ -180,20 +127,11 @@ function extractQueryIntent(rawQuery: string): {
     ),
   );
 
-  const expandedSet = new Set<string>();
-  for (const group of BEHAVIOR_SYNONYM_GROUPS) {
-    if (group.pattern.test(rawLower)) {
-      for (const term of group.terms) {
-        expandedSet.add(term);
-      }
-    }
-  }
-
   return {
     rawLower,
     asciiTerms,
     cjkPhrases,
-    expandedTerms: Array.from(expandedSet),
+    expandedTerms: [],
   };
 }
 
@@ -242,17 +180,46 @@ function scoreSingleNode(
     }
   }
 
-  // 3. CJK intent phrase match inside comments / docstrings / body
+  // 3. Multilingual (CJK / Japanese Kana / Korean Hangul) phrase & sliding 2-gram match
+  // Uses diminishing marginal contribution + cap so overlapping 2-grams do not outweigh exact ASCII symbol matches in hybrid queries.
+  let cjkScore = 0;
+  let cjkDocHits = 0;
+  let cjkBodyHits = 0;
   for (const phrase of cjkPhrases) {
-    if (docLower.includes(phrase) || commentLower.includes(phrase)) {
-      score += 46;
+    if (nameLower.includes(phrase) || pathLower.includes(phrase)) {
+      const add = cjkDocHits === 0 ? 50 : 16;
+      if (cjkScore < 105) {
+        const delta = Math.min(add, 105 - cjkScore);
+        score += delta;
+        cjkScore += delta;
+      }
+      cjkDocHits++;
+      if (!reasonLabel) {
+        kind = 'behavior';
+        reasonLabel = eng.semanticDocPhrase(phrase);
+        matchedTerm = phrase;
+      }
+    } else if (docLower.includes(phrase) || commentLower.includes(phrase)) {
+      const add = cjkDocHits === 0 ? 46 : 14;
+      if (cjkScore < 95) {
+        const delta = Math.min(add, 95 - cjkScore);
+        score += delta;
+        cjkScore += delta;
+      }
+      cjkDocHits++;
       if (!reasonLabel) {
         kind = 'behavior';
         reasonLabel = eng.semanticDocPhrase(phrase);
         matchedTerm = phrase;
       }
     } else if (bodyLower.includes(phrase)) {
-      score += 34;
+      const add = cjkBodyHits === 0 ? 34 : 10;
+      if (cjkScore < 80) {
+        const delta = Math.min(add, 80 - cjkScore);
+        score += delta;
+        cjkScore += delta;
+      }
+      cjkBodyHits++;
       if (!reasonLabel) {
         kind = 'behavior';
         reasonLabel = eng.semanticBodyPhrase(phrase);
@@ -309,7 +276,7 @@ function scoreSingleNode(
   }
 
   // 5. Fuzzy subsequence match for typos / abbreviated names (e.g. "wpr" -> "wiper")
-  if (score === 0 && rawLower.length >= 3 && /^[a-z0-9_]+$/i.test(rawLower)) {
+  if (score === 0 && rawLower.length >= 3 && /^[\p{L}\p{M}\p{N}_]+$/iu.test(rawLower)) {
     const nameSim = fuzzySubsequenceScore(node.name, rawLower);
     if (nameSim >= 0.56) {
       score += Math.round(nameSim * 44);
@@ -339,8 +306,8 @@ function scoreSingleNode(
     /(^|\/)(tests?|__tests__|spec|specs|testing|fixtures?|benchmarks?|examples?|samples?)\//.test(pathLower) ||
     /(\.|_)(test|spec)\.[^/]+$/.test(pathLower) ||
     /(^|\/)test_[^/]+\.[^/]+$/.test(pathLower);
-  const wantsDocs = /\b(readme|changelog|docs|documentation|markdown)\b|\.md\b|文件|說明/.test(rawLower);
-  const wantsTests = /\b(tests?|specs?|pytest|unittest|jest|vitest)\b|測試/.test(rawLower);
+  const wantsDocs = /\b(readme|changelog|docs|documentation|markdown)\b|\.md\b|文件|說明|说明|文档|ドキュメント|文書|문서/.test(rawLower);
+  const wantsTests = /\b(tests?|specs?|pytest|unittest|jest|vitest)\b|測試|测试|テスト|테스트/.test(rawLower);
 
   if (isDocFile && !wantsDocs) {
     score = Math.round(score * 0.12);

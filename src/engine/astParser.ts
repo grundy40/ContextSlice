@@ -263,30 +263,78 @@ function getLineNumberAt(source: string, index: number): number {
 }
 
 function extractLeadingDoc(lines: string[], startLineOneBased: number): { doc: string; docStartLine: number } {
+  const declText = lines[startLineOneBased - 1] ?? '';
+  const declIndent = declText.match(/^[ \t]*/)?.[0].length ?? 0;
+
   let idx = startLineOneBased - 2; // 0-based line above declaration
-  while (idx >= 0 && lines[idx].trim() === '') {
-    // Only tolerate 0 blank lines between doc and declaration
-    break;
+  let blankCount = 0;
+  while (idx >= 0 && lines[idx].trim() === '' && blankCount < 1) {
+    blankCount++;
+    idx--;
   }
-  if (idx < 0) return { doc: '', docStartLine: startLineOneBased };
+  if (idx < 0 || lines[idx].trim() === '') return { doc: '', docStartLine: startLineOneBased };
+
+  const lineIndent = (line: string) => line.match(/^[ \t]*/)?.[0].length ?? 0;
+  const isLineDocComment = (line: string) => {
+    const t = line.trim();
+    return t.startsWith('//') || t.startsWith('#') || t.startsWith('--');
+  };
+
+  if (lineIndent(lines[idx]) > declIndent) {
+    return { doc: '', docStartLine: startLineOneBased };
+  }
 
   const collected: string[] = [];
   if (lines[idx].trim().endsWith('*/')) {
     while (idx >= 0) {
       collected.unshift(lines[idx]);
       if (lines[idx].trim().startsWith('/*')) {
+        if (lineIndent(lines[idx]) > declIndent) return { doc: '', docStartLine: startLineOneBased };
         return { doc: collected.join('\n'), docStartLine: idx + 1 };
       }
       idx--;
     }
-  } else if (lines[idx].trim().startsWith('//') || lines[idx].trim().startsWith('#')) {
-    while (idx >= 0 && (lines[idx].trim().startsWith('//') || lines[idx].trim().startsWith('#'))) {
+  } else if (lines[idx].trim() === '=end') {
+    while (idx >= 0) {
+      collected.unshift(lines[idx]);
+      if (lines[idx].trim() === '=begin') {
+        if (lineIndent(lines[idx]) > declIndent) return { doc: '', docStartLine: startLineOneBased };
+        return { doc: collected.join('\n'), docStartLine: idx + 1 };
+      }
+      idx--;
+    }
+  } else if (isLineDocComment(lines[idx])) {
+    while (idx >= 0 && isLineDocComment(lines[idx]) && lineIndent(lines[idx]) <= declIndent) {
       collected.unshift(lines[idx]);
       idx--;
     }
     return { doc: collected.join('\n'), docStartLine: idx + 2 };
   }
   return { doc: '', docStartLine: startLineOneBased };
+}
+
+function extractPythonBodyDocstring(lines: string[], sigEndIdx: number, endIdx: number): string {
+  let idx = sigEndIdx + 1;
+  while (idx <= endIdx && lines[idx].trim() === '') {
+    idx++;
+  }
+  if (idx > endIdx) return '';
+  const trimmed = lines[idx].trim();
+  const openMatch = trimmed.match(/^(?:[rRuU])?("""|''')/);
+  if (!openMatch) return '';
+  const quote = openMatch[1];
+  const openEndPos = trimmed.indexOf(quote) + 3;
+  if (trimmed.slice(openEndPos).includes(quote)) {
+    return lines[idx];
+  }
+  const docLines = [lines[idx]];
+  for (let j = idx + 1; j <= endIdx; j++) {
+    docLines.push(lines[j]);
+    if (lines[j].includes(quote)) {
+      break;
+    }
+  }
+  return docLines.join('\n');
 }
 
 function parseTsJsImports(content: string): FileImport[] {
@@ -886,7 +934,12 @@ export function buildPythonClassSkeleton(
   if (lines.length <= 4) return fullClassCode;
 
   let classDefRel = 0;
-  while (classDefRel < lines.length && lines[classDefRel].trimStart().startsWith('@')) {
+  while (
+    classDefRel < lines.length &&
+    (lines[classDefRel].trim() === '' ||
+      lines[classDefRel].trimStart().startsWith('#') ||
+      lines[classDefRel].trimStart().startsWith('@'))
+  ) {
     classDefRel++;
   }
   if (classDefRel >= lines.length) return fullClassCode;
@@ -1005,6 +1058,7 @@ function parsePythonSymbols(file: CodeFile): AstSymbolNode[] {
   const { content, id: fileId, path: filePath } = file;
   const lines = content.split('\n');
   const nodes: AstSymbolNode[] = [];
+  let lastTopEndLine = 0;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -1017,12 +1071,19 @@ function parsePythonSymbols(file: CodeFile): AstSymbolNode[] {
       while (startIdx > 0 && /^@[A-Za-z_]/.test(lines[startIdx - 1])) {
         startIdx--;
       }
-      const startLine = startIdx + 1;
+      const decoratorStartLine = startIdx + 1;
+      const leading = extractLeadingDoc(lines, decoratorStartLine);
+      const startLine = leading.docStartLine > lastTopEndLine ? leading.docStartLine : decoratorStartLine;
+      const effectiveLeadingDoc = startLine === leading.docStartLine ? leading.doc : '';
+
       const sigEndIdx = findPythonSignatureEndIdx(lines, i);
       const endIdx = findPythonBlockEndIdx(lines, sigEndIdx, 0);
       const endLine = endIdx + 1;
 
-      const fullCode = lines.slice(startIdx, endIdx + 1).join('\n');
+      const bodyDoc = extractPythonBodyDocstring(lines, sigEndIdx, endIdx);
+      const docComment = [effectiveLeadingDoc, bodyDoc].filter(Boolean).join('\n');
+
+      const fullCode = lines.slice(startLine - 1, endIdx + 1).join('\n');
       const lineCount = endLine - startLine + 1;
       const refs = extractIdentifiers(fullCode, name);
 
@@ -1044,12 +1105,13 @@ function parsePythonSymbols(file: CodeFile): AstSymbolNode[] {
           rawTokens: estimateTokens(fullCode),
           skeletonTokens: estimateTokens(classSkeleton),
           mapTokens: estimateTokens(`${filePath}:${startLine} class ${name}`),
-          docComment: '',
+          docComment,
           referencedIdentifiers: refs,
         });
 
         // Also extract method-level symbols inside class_definition
         let methodIndent: number | null = null;
+        let lastMethodEndLine = sigEndIdx + 1;
         for (let mIdx = sigEndIdx + 1; mIdx <= endIdx; mIdx++) {
           const mLine = lines[mIdx];
           const mTrimmed = mLine.trim();
@@ -1071,16 +1133,23 @@ function parsePythonSymbols(file: CodeFile): AstSymbolNode[] {
           ) {
             mStartIdx--;
           }
+          const mDecStartLine = mStartIdx + 1;
+          const mLeading = extractLeadingDoc(lines, mDecStartLine);
+          const mStartLine = mLeading.docStartLine > lastMethodEndLine ? mLeading.docStartLine : mDecStartLine;
+          const mEffectiveLeadingDoc = mStartLine === mLeading.docStartLine ? mLeading.doc : '';
+
           const mSigEndIdx = findPythonSignatureEndIdx(lines, mIdx);
           const mEndIdx = findPythonBlockEndIdx(lines, mSigEndIdx, indent);
-          const mStartLine = mStartIdx + 1;
           const mEndLine = mEndIdx + 1;
-          const mFull = lines.slice(mStartIdx, mEndIdx + 1).join('\n');
+          const mBodyDoc = extractPythonBodyDocstring(lines, mSigEndIdx, mEndIdx);
+          const mDocComment = [mEffectiveLeadingDoc, mBodyDoc].filter(Boolean).join('\n');
+
+          const mFull = lines.slice(mStartLine - 1, mEndIdx + 1).join('\n');
           const mLineCount = mEndLine - mStartLine + 1;
           const mRefs = extractIdentifiers(mFull, methodName);
           const mFolded = Math.max(1, mEndIdx - mSigEndIdx);
           const indentStr = mLine.match(/^\s*/)?.[0] ?? '    ';
-          const mSigLines = lines.slice(mStartIdx, mSigEndIdx + 1).join('\n');
+          const mSigLines = lines.slice(mStartLine - 1, mSigEndIdx + 1).join('\n');
           const mSkel =
             mEndIdx - mSigEndIdx > 2
               ? `${mSigLines}\n${indentStr}    # ... ${mFolded} lines folded`
@@ -1102,13 +1171,14 @@ function parsePythonSymbols(file: CodeFile): AstSymbolNode[] {
             rawTokens: estimateTokens(mFull),
             skeletonTokens: estimateTokens(mSkel),
             mapTokens: estimateTokens(`${filePath}:${mStartLine} method ${name}.${methodName}`),
-            docComment: '',
+            docComment: mDocComment,
             referencedIdentifiers: mRefs,
           });
+          lastMethodEndLine = mEndLine;
           mIdx = mEndIdx;
         }
       } else {
-        const sigText = lines.slice(startIdx, sigEndIdx + 1).join('\n');
+        const sigText = lines.slice(startLine - 1, sigEndIdx + 1).join('\n');
         const skeletonCode =
           endIdx - sigEndIdx > 2
             ? `${sigText}\n    # ... ${endIdx - sigEndIdx} lines folded`
@@ -1130,11 +1200,12 @@ function parsePythonSymbols(file: CodeFile): AstSymbolNode[] {
           rawTokens: estimateTokens(fullCode),
           skeletonTokens: estimateTokens(skeletonCode),
           mapTokens: estimateTokens(`${filePath}:${startLine} ${kind} ${name}`),
-          docComment: '',
+          docComment,
           referencedIdentifiers: refs,
         });
       }
 
+      lastTopEndLine = endLine;
       i = endIdx;
       continue;
     }
@@ -1146,9 +1217,11 @@ function parsePythonSymbols(file: CodeFile): AstSymbolNode[] {
       const declLine = i + 1;
       const stmtEndIdx = findStatementEndLine(lines, i, 'py');
       const endLine = stmtEndIdx + 1;
-      const { doc, docStartLine } = extractLeadingDoc(lines, declLine);
-      const fullCode = lines.slice(docStartLine - 1, endLine).join('\n');
-      const lineCount = endLine - docStartLine + 1;
+      const leading = extractLeadingDoc(lines, declLine);
+      const actualStartLine = leading.docStartLine > lastTopEndLine ? leading.docStartLine : declLine;
+      const doc = actualStartLine === leading.docStartLine ? leading.doc : '';
+      const fullCode = lines.slice(actualStartLine - 1, endLine).join('\n');
+      const lineCount = endLine - actualStartLine + 1;
       const skeletonCode =
         lineCount <= 8 ? fullCode : `${doc ? doc + '\n' : ''}${line}\n    # ... ${lineCount - 1} lines folded`;
 
@@ -1158,13 +1231,14 @@ function parsePythonSymbols(file: CodeFile): AstSymbolNode[] {
           name,
           kind: 'const',
           exported: !name.startsWith('_') || name === '__all__',
-          startLine: docStartLine,
+          startLine: actualStartLine,
           endLine,
           fullCode,
           skeletonCode,
           docComment: doc,
         }),
       );
+      lastTopEndLine = endLine;
       i = stmtEndIdx;
     }
   }
@@ -2180,8 +2254,8 @@ function parseRubySymbols(file: CodeFile): AstSymbolNode[] {
     const baseIndent = m[1].length;
     const kw = m[2];
     const name = m[3];
-    const startLine = i + 1;
-    let endLine = startLine;
+    const declLine = i + 1;
+    let endLine = declLine;
     for (let j = i + 1; j < lines.length; j++) {
       const endM = lines[j].match(/^(\s*)end\b/);
       if (endM && endM[1].length <= baseIndent) {
@@ -2190,11 +2264,12 @@ function parseRubySymbols(file: CodeFile): AstSymbolNode[] {
       }
       endLine = j + 1;
     }
-    const fullCode = lines.slice(i, endLine).join('\n');
+    const { doc, docStartLine } = extractLeadingDoc(lines, declLine);
+    const fullCode = lines.slice(docStartLine - 1, endLine).join('\n');
     const kind: SymbolKind = kw === 'def' ? 'function' : kw === 'class' ? 'class' : 'module';
     const skeletonCode =
-      endLine - startLine + 1 > 4
-        ? `${lines[i]}\n${m[1]}  # ... ${endLine - startLine - 1} lines folded\n${m[1]}end`
+      endLine - docStartLine + 1 > 4
+        ? `${doc ? doc + '\n' : ''}${lines[i]}\n${m[1]}  # ... ${endLine - declLine - 1} lines folded\n${m[1]}end`
         : fullCode;
 
     nodes.push(
@@ -2203,11 +2278,11 @@ function parseRubySymbols(file: CodeFile): AstSymbolNode[] {
         name,
         kind,
         exported: !name.startsWith('_'),
-        startLine,
+        startLine: docStartLine,
         endLine,
         fullCode,
         skeletonCode,
-        docComment: '',
+        docComment: doc,
       }),
     );
   }
@@ -2220,20 +2295,25 @@ function parseSqlSymbols(file: CodeFile): AstSymbolNode[] {
   const nodes: AstSymbolNode[] = [];
   const sqlRe =
     /^CREATE\s+(?:OR\s+REPLACE\s+)?(TABLE|VIEW|FUNCTION|PROCEDURE|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_."`]+)/gim;
+  let prevEndLine = 0;
   let m: RegExpExecArray | null;
   while ((m = sqlRe.exec(content)) !== null) {
     const startIdx = m.index;
-    const startLine = getLineNumberAt(content, startIdx);
+    const declLine = getLineNumberAt(content, startIdx);
     const semiRel = content.slice(startIdx).indexOf(';');
     const endAbs = semiRel !== -1 ? startIdx + semiRel : content.length - 1;
     const endLine = getLineNumberAt(content, endAbs);
-    const fullCode = lines.slice(startLine - 1, endLine).join('\n');
+    const leading = extractLeadingDoc(lines, declLine);
+    const actualStartLine = leading.docStartLine > prevEndLine ? leading.docStartLine : declLine;
+    const doc = actualStartLine === leading.docStartLine ? leading.doc : '';
+
+    const fullCode = lines.slice(actualStartLine - 1, endLine).join('\n');
     const objType = m[1].toUpperCase();
     const name = m[2].replace(/["`]/g, '');
     const kind: SymbolKind = objType === 'FUNCTION' || objType === 'PROCEDURE' ? 'function' : 'type';
     const skeletonCode =
-      endLine - startLine + 1 > 6
-        ? `${lines[startLine - 1]}\n  -- ... ${endLine - startLine} lines folded`
+      endLine - actualStartLine + 1 > 6
+        ? `${doc ? doc + '\n' : ''}${lines[declLine - 1]}\n  -- ... ${endLine - declLine} lines folded`
         : fullCode;
 
     nodes.push(
@@ -2242,13 +2322,14 @@ function parseSqlSymbols(file: CodeFile): AstSymbolNode[] {
         name,
         kind,
         exported: true,
-        startLine,
+        startLine: actualStartLine,
         endLine,
         fullCode,
         skeletonCode,
-        docComment: '',
+        docComment: doc,
       }),
     );
+    prevEndLine = endLine;
   }
   return nodes;
 }

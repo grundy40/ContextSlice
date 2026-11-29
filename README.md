@@ -23,7 +23,7 @@
 6. [Project Structure & Privacy](#6-project-structure--privacy)
 7. [How to Prompt in AI Chats](#7-how-to-prompt-in-ai-chats)
 8. [Changelog](#8-changelog)
-9. [Real-World 32K Benchmark & Budget Guide](#9-real-world-32k-benchmark--budget-guide)
+9. [Benchmark, Sweet Spot, Budget Guide & Known Limitations](#9-benchmark-sweet-spot-budget-guide--known-limitations)
 10. [License & Links](#10-license--links)
 
 ---
@@ -49,7 +49,7 @@ Designed primarily as a **zero-dependency 1-Tool MCP brain plugin (`ctxslice-mcp
   - **State B (`0 matches`)**: Outputs `mode="file_tree_zero_matches"` with the repository file tree and an explicit warning `<note>` forbidding the agent from guessing code from filenames alone.
   - **Matched Queries**: Outputs ONLY focal complete implementations, `1-hop`/`2-hop` neighbor skeletons, and same-file types/constants—leaving remaining budget blank.
 - **Line-Range XML Boundary Tags**: Every `<file>` tag includes `total_lines` and `shown_lines` (e.g., `<file path="src/context.ts" total_lines="1050" shown_lines="1-45, 210-285">`) to prevent large-file boundary hallucinations.
-- **Unified 32K Default Budget**: Standardized to **`32,768` (`32K`)** across Web UI, CLI, and 1-Tool MCP based on cross-repo refactoring benchmarks (with instant switching across `1K`–`1M` in Web UI).
+- **Scoped Default Budgets & `38,000`-Char MCP Inline Guard (`v0.4.8`)**: `ctxslice-mcp` defaults to **`8,000`** tokens with a hard `max_inline_chars = 38,000` ceiling (plus `_meta["anthropic/maxResultSizeChars"]: 200000`) to guarantee 100% inline MCP delivery without temp-file spills, while CLI (`ctxslice`) and Web UI default to **`32,768` (`32K`)** for broader repository views (with instant switching in Web UI).
 - **Safe Conversational Stopword Filtering & CJK Bilingual Search**: Strips conversational filler (`how to`, `fix the`, `為什麼`, `怎麼`, `幫我`) without harming technical keywords, alongside CJK 2-gram tokenization and 50+ bilingual synonyms.
 - **Web UI Pure Empty State & Smart Topic Chips**: Zero built-in fake sample projects; starts with a clean 1-step local import/paste card and scans imported file paths and symbol roots to generate 4–6 clickable bilingual topic chips.
 
@@ -285,25 +285,39 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 
 ---
 
-### 9. Real-World 32K Benchmark & Budget Guide
+### 9. Benchmark, Sweet Spot, Budget Guide & Known Limitations
 
-Evaluated on cross-file call-graph tracing and code-patching tasks across three major open-source repositories (**Hono** in TypeScript, **HTTPX** in Python, and **Gin** in Go):
+#### The Sweet Spot (Where ContextSlice Excels)
+ContextSlice (`v0.4.8`) is purposefully built for workflows where full-repo dumps are too expensive, yet heavy pre-indexed servers are overkill:
+- **Small-to-Medium Repositories (`10 KLOC – 50 KLOC`)**: Large enough that full-repo packagers (like `repomix`) blow past 100K+ tokens, yet small enough that spinning up a persistent indexing daemon or vector database is unnecessary. ContextSlice runs with zero dependencies out of the box and typically saves **70%–90% tokens**.
+- **Large Monolithic / "God" Files (`1,000 – 15,000+ lines`)**: With `v0.4.8`'s **Outline-First strategy** and **38KB inline transport guard**, querying a massive single file with an empty `query` delivers a complete 1-line `<skeleton>` symbol map and structured `Coverage` summary without tripping MCP host temp-file truncation—letting the agent inspect exact symbols via `expand_skeleton_cluster` on demand.
+- **Cost-Sensitive & Local-First Workflows**: Zero configuration, no background daemon, and no external API keys required.
+
+#### Budget Guide (Aligned with `v0.4.8`)
+
+| Scenario / Mode | Recommended `budget` | Key Behavior & Transport Guard |
+| :--- | :---: | :--- |
+| **MCP Inline Default Mode (`ctxslice-mcp`)** | **`8,000`** | Enforces hard `max_inline_chars = 38,000` guard for 100% inline delivery without harness truncation |
+| **Specific Symbol / Bug Tracing (with `query`)** | **`4,000` – `8,000`** | Returns matched `<focal>` implementations + `1-hop`/`2-hop` skeletons within inline limits |
+| **Large Single-File Exploration (empty `query`)** | **`8,000`** (MCP) / **`16,000`** (CLI) | Triggers Outline-First 1-line `<skeleton>` map (`0 full`) + `Coverage` summary when over budget |
+| **Whole-Project Architecture Overview (CLI / Web UI)** | **`16,000` – `32,768`** | Recommended when exporting full repository structural slices outside MCP inline payload caps |
+
+#### Known Limitations & Trade-offs
+To remain zero-dependency, zero-config, and fast on local developer machines, ContextSlice makes two deliberate architectural trade-offs:
+- **Static Call-Graph Boundaries**: Dependency tracing relies on static Tree-sitter AST parsing (and state-machine fallback). In codebases built heavily around dependency injection (DI), dynamic reflection, event buses, or cross-service RPC, static call tracing stops at interface or dispatch boundaries. Pair ContextSlice with native `ripgrep` or an LSP tool when you need runtime/cross-interface reference lookups.
+- **No Persistent On-Disk Index (On-the-fly Parsing)**: Files are scanned and parsed dynamically on demand (backed only by an in-memory `mtime` cache inside long-lived MCP sessions). On repositories exceeding ~100 KLOC or 5,000+ files, cold-start scans incur noticeable I/O and CPU latency—for monorepos at that scale, use Sourcegraph SCIP or an IDE's built-in pre-indexed symbol engine instead.
+
+#### Reference Cross-Repo Benchmark (`32K` CLI / Core Engine)
+Evaluated on cross-file call-graph tracing and code-patching tasks across three open-source repositories (**Hono** in TypeScript, **HTTPX** in Python, and **Gin** in Go):
 
 | Context Mode | Avg. Input Tokens | Token Reduction | Hono (TS) | HTTPX (Py) | Gin (Go) | Overall Pass Rate |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Full Core Directory (Baseline)** | ~215,000 | — | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** |
-| **ContextSlice `32K` (Default)** | **32,768** | **-85.1%** | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** 🏆 |
+| **ContextSlice `32K` (CLI / Web Default)** | **32,768** | **-85.1%** | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** 🏆 |
 | **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
 | **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
 
-> **Key Takeaway**: At the unified **`32,768` (`32K`)** default budget, ContextSlice achieves **100% code-patching pass rate** across TypeScript, Python, and Go while cutting **85.1%** of token costs.
-
-| Project Scale | Codebase Size | Recommended `--budget` | Est. Token Savings | Best Use Case |
-| :--- | :---: | :---: | :---: | :--- |
-| **Micro / Scripts** | `< 15 KLOC` | `8,192` – `16,384` | ~70% – 85% | Single-file lookups, small utilities |
-| **Small–Medium App** | `15 – 80 KLOC` | `24,576` – `32,768` | ~80% – 88% | Standard bug fixes & feature work |
-| **Large Framework** | `80 – 300 KLOC` | **`32,768` – `49,152`** | ~85% – 93% | Cross-file call-graph refactoring |
-| **Enterprise Monorepo** | `> 300 KLOC` | **`49,152` – `65,536`** | ~90% – 96% | Multi-module architecture changes |
+> **Note**: In `v0.4.8`, `ctxslice-mcp` intentionally defaults to `8,000` tokens + `38,000` max inline chars so single-turn MCP responses never spill to temp files; agents can follow up with targeted `query` or `expand_skeleton_cluster` calls when multi-hop context is needed.
 
 ---
 
@@ -341,7 +355,7 @@ Released under the [MIT License](./LICENSE).
 6. [專案結構與隱私安全](#6-專案結構與隱私安全)
 7. [在 AI 對話中的推薦提問模板](#7-在-ai-對話中的推薦提問模板)
 8. [版本更新紀錄（Changelog）](#8-版本更新紀錄changelog)
-9. [32K 實戰基準測試與預算指南](#9-32k-實戰基準測試與預算指南)
+9. [實戰基準測試、最佳適用場景、預算指南與架構邊界](#9-實戰基準測試最佳適用場景預算指南與架構邊界)
 10. [授權與相關連結](#10-授權與相關連結)
 
 ---
@@ -367,7 +381,7 @@ Released under the [MIT License](./LICENSE).
   - **狀態 B（關鍵字 0 命中）**：輸出 `mode="file_tree_zero_matches"` 與目錄樹，並在 `<note>` 明確警告 Agent 禁止從目錄樹猜測程式碼，應從樹中挑選有效路徑或符號重新呼叫。
   - **有命中時**：僅輸出焦點完整實作、1/2-Hop 關聯外框與同檔型別/常數，剩餘預算直接留白省錢，絕不硬塞無關檔案。
 - **XML `<file>` 邊界行號標註（防大檔幻覺）**：輸出統一加上 `total_lines` 與 `shown_lines` 屬性（例如 `<file path="src/context.ts" total_lines="1050" shown_lines="1-45, 210-285">`），零效能損耗且讓 AI 清楚掌握檔案全貌與顯示區間。
-- **全端統一 `32,768`（32K）預設預算**：網頁版、CLI 與 1-Tool MCP 預設預算統一設為 32,768，與真實開源庫（Hono / HTTPX / Gin）基準測試報告黃金標準對齊。
+- **分流預設預算與 `38,000` 字元 MCP Inline 護欄（`v0.4.8`）**：`ctxslice-mcp` 預設預算為 **`8,000`** Tokens，並內建 `max_inline_chars = 38,000` 硬性上限與 `_meta["anthropic/maxResultSizeChars"]: 200000`，確保 100% Inline 交付不被外層 Host 轉存暫存檔截斷；CLI（`ctxslice`）與網頁版則維持 **`32,768`（32K）** 預設預算。
 - **安全語助詞過濾與多語雙語檢索**：僅濾除純自然語言口語停用詞（如 `為什麼`、`怎麼`、`幫我`、`修改`、`的`、`了`、`how to`、`fix the`），絕不誤傷技術關鍵字，並支援 CJK 2-gram 與 50+ 組中英日韓同義詞擴展。
 - **網頁版純淨空狀態與動態智慧熱點標籤**：不內建任何假範例專案；初始僅顯示極簡清晰的「匯入本機資料夾 / 選擇檔案 / 貼上程式碼」一步行動卡片，匯入真實專案後自動掃描檔名與高頻業務詞根，於搜尋列下方產生 4～6 個雙語可點擊標籤。
 
@@ -602,25 +616,39 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 
 ---
 
-### 9. 32K 實戰基準測試與預算指南
+### 9. 實戰基準測試、最佳適用場景、預算指南與架構邊界
 
+#### 最佳甜蜜點（The Sweet Spot）
+ContextSlice（`v0.4.8`）專為「全量塞檔會爆預算，但又不需要架設重型索引伺服器」的真實開發場景而設計：
+- **中小型專案（`10 KLOC – 50 KLOC`）**：專案已大到使用 `repomix` 全量打包會突破 100K+ Tokens，但又不必為此維護背景索引常駐服務或向量資料庫；本工具零依賴、開箱即用，可穩定省下 **70%–90%** Tokens。
+- **超大單一檔案（Large Monolithic / "God" Files，`1,000 – 15,000+` 行）**：結合 `v0.4.8` 的 **Outline-First 策略**與 **38KB Inline 傳輸護欄**，空 `query` 讀取超大單檔時不會觸發 MCP Host 強制落地暫存檔截斷，而是先給 Agent 完整的單行 `<skeleton>` 符號地圖與 `Coverage` 覆蓋率摘要，再透過 `expand_skeleton_cluster` 按需展開實作細節。
+- **成本敏感與本機優先工作流（Local-First）**：零設定、無背景常駐程式（Daemon）、無需任何外部 API Key。
+
+#### v0.4.8 預算建議表
+
+| 使用模式 / 場景 | 建議 `budget` | 實際行為與傳輸護欄說明 |
+| :--- | :---: | :--- |
+| **MCP Inline 預設模式（`ctxslice-mcp`）** | **`8,000`** | 內建 `max_inline_chars = 38,000` 硬性護欄，確保 100% Inline 交付不被外層 Harness 截斷 |
+| **特定符號 / Bug 追蹤（帶 `query`）** | **`4,000` – `8,000`** | 於 Inline 上限內精準回傳命中 `<focal>` 實作與 `1-hop`/`2-hop` 骨架 |
+| **大型單檔探索（無 `query`）** | **`8,000`**（MCP）/ **`16,000`**（CLI） | 超預算時自動切換 Outline-First 單行 `<skeleton>` 大綱（`0 full`）＋ `Coverage` 覆蓋率摘要 |
+| **全專案架構概覽（CLI / 網頁版）** | **`16,000` – `32,768`** | 適用於終端機或網頁版匯出較完整的跨模組結構視角（不受 MCP Inline 封包上限限制） |
+
+#### 已知限制與架構邊界（Known Limitations & Trade-offs）
+為了維持零依賴、免設定與本機即時執行的輕量定位，本工具在架構上有兩項明確的設計取捨：
+- **靜態呼叫圖邊界**：依賴靜態 Tree-sitter AST 解析（與離線狀態機降級）；若專案重度使用依賴注入（DI）、動態反射、Event Bus 或微服務 RPC，靜態追蹤會在介面或派發邊界停止。建議搭配原生 `ripgrep` 或 LSP 工具進行跨介面引用查詢。
+- **無持久化磁碟索引（On-the-fly Parsing）**：採即時動態掃描（僅於長駐 MCP Session 內搭配記憶體 `mtime` 快取）；若用於超過 ~100 KLOC 或 5,000+ 個檔案的超大型 Monorepo，冷啟動掃描會有明顯的 I/O 與 CPU 延遲，此類規模建議改用 Sourcegraph SCIP 或 IDE 內建預索引方案。
+
+#### 跨專案 32K 參考基準測試（CLI / 核心引擎）
 於三大開源專案（TypeScript **Hono**、Python **HTTPX**、Go **Gin**）進行跨檔呼叫追蹤與改碼基準實測結果如下：
 
 | 上下文模式 | 平均輸入 Tokens | Token 節省幅度 | Hono (TS) | HTTPX (Py) | Gin (Go) | 改碼總通過率 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **完整核心目錄（對照基準）** | ~215,000 | — | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** |
-| **ContextSlice `32K`（預設標準）** | **32,768** | **-85.1%** | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** 🏆 |
+| **ContextSlice `32K`（CLI / 網頁版預設）** | **32,768** | **-85.1%** | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** 🏆 |
 | **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
 | **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
 
-> **實測結論**：在全端預設 **`32,768`（32K）** 預算下，ContextSlice 維持 **100% 改碼通過率**，同時平均省下 **85.1%** 的 Token 成本。
-
-| 專案規模 | 程式碼行數 | 建議 `--budget` 設定 | 預估省下比例 | 適用情境 |
-| :--- | :---: | :---: | :---: | :--- |
-| **微型工具 / 腳本** | `< 15 KLOC` | `8,192` – `16,384` | ~70% – 85% | 單檔查錯、小型公用函式 |
-| **中小型應用** | `15 – 80 KLOC` | `24,576` – `32,768` | ~80% – 88% | 日常 Bug 修復與功能開發 |
-| **大型框架專案** | `80 – 300 KLOC` | **`32,768` – `49,152`** | ~85% – 93% | 跨檔呼叫追蹤與模組重構 |
-| **企業級 Monorepo** | `> 300 KLOC` | **`49,152` – `65,536`** | ~90% – 96% | 跨模組架構調整（建議上限 `64K`） |
+> **補充說明**：`v0.4.8` 起 `ctxslice-mcp` 預設改採 `8,000` Tokens ＋ `38,000` 字元護欄，確保 MCP 單輪回傳穩定 Inline 交付；跨多跳呼叫鏈時可由 Agent 接續以 `query` 或 `expand_skeleton_cluster` 按需展開。
 
 ---
 

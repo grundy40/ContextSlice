@@ -338,7 +338,7 @@
   <div class="container">
     <div class="topbar">
       <div class="brand">
-        <span class="brand-badge">AST SLICER</span>
+        <span class="brand-badge">v0.4.8 AST SLICER</span>
         <span>ContextSlice Benchmark &amp; Budget Guide</span>
       </div>
       <div class="lang-switch">
@@ -348,31 +348,31 @@
     </div>
 
     <div class="hero">
-      <div class="hero-tag" data-i18n="heroTag">Cross-File Call-Graph &amp; Real-World Code-Patch Benchmark</div>
-      <h1 data-i18n="heroTitle">ContextSlice Performance Benchmark &amp; Golden Budget Guide</h1>
-      <p data-i18n="heroDesc">Evaluated on cross-file bug-fixing and refactoring tasks across Hono (TypeScript), HTTPX (Python), and Gin (Go) — demonstrating how the 32K default slice achieves 100% code-patching accuracy while cutting over 85% of token costs.</p>
+      <div class="hero-tag" data-i18n="heroTag">v0.4.8 • Sweet Spot, Inline Guard &amp; Cross-File Benchmark</div>
+      <h1 data-i18n="heroTitle">ContextSlice Benchmark, Sweet Spot &amp; v0.4.8 Budget Guide</h1>
+      <p data-i18n="heroDesc">Built for 10–50 KLOC repositories and 1,000–15,000+ line monolithic files: ctxslice-mcp defaults to 8,000 tokens with a 38,000-char inline transport guard and Outline-First maps, while CLI/Web retain 32K (100% patch accuracy across Hono, HTTPX, and Gin at -85.1% tokens).</p>
     </div>
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-label" data-i18n="kpi1Label">32K Slice Patch Pass Rate</div>
+        <div class="kpi-label" data-i18n="kpi1Label">32K CLI Slice Patch Pass Rate</div>
         <div class="kpi-val green">100% (3/3)</div>
         <div class="kpi-sub" data-i18n="kpi1Sub">Matches full core directory with zero hallucinations</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label" data-i18n="kpi2Label">Average Token Reduction</div>
-        <div class="kpi-val">85.1%</div>
-        <div class="kpi-sub" data-i18n="kpi2Sub">Drops single-query input from ~215K to 32K tokens</div>
+        <div class="kpi-label" data-i18n="kpi2Label">Sweet-Spot Token Reduction</div>
+        <div class="kpi-val">70%–90%</div>
+        <div class="kpi-sub" data-i18n="kpi2Sub">85.1% average savings in cross-repo benchmark</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label" data-i18n="kpi3Label">Golden Default Budget</div>
-        <div class="kpi-val">32,768</div>
-        <div class="kpi-sub" data-i18n="kpi3Sub">Recommended baseline for CLI &amp; MCP Server</div>
+        <div class="kpi-label" data-i18n="kpi3Label">Scoped Default Budgets</div>
+        <div class="kpi-val">8K / 32K</div>
+        <div class="kpi-sub" data-i18n="kpi3Sub">MCP Inline Default: 8,000 | CLI &amp; Web UI: 32,768</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label" data-i18n="kpi4Label">Enterprise Monorepo Sweet Cap</div>
-        <div class="kpi-val">65,536 (64K)</div>
-        <div class="kpi-sub" data-i18n="kpi4Sub">Balances full dependency depth with high LLM attention</div>
+        <div class="kpi-label" data-i18n="kpi4Label">MCP Inline Transport Guard</div>
+        <div class="kpi-val">38,000 chars</div>
+        <div class="kpi-sub" data-i18n="kpi4Sub">Hard output ceiling preventing host temp-file spills</div>
       </div>
     </div>
 
@@ -384,40 +384,40 @@
           <div class="control-group">
             <div class="control-header">
               <span data-i18n="klocLabel">Codebase Size (KLOC)</span>
-              <span id="kloc-display" style="color: var(--accent);">120 KLOC</span>
+              <span id="kloc-display" style="color: var(--accent);">30 KLOC</span>
             </div>
-            <input type="range" id="kloc-slider" min="5" max="1000" step="5" value="120" oninput="updateCalc()" />
+            <input type="range" id="kloc-slider" min="5" max="120" step="5" value="30" oninput="updateCalc()" />
           </div>
           <div class="control-group" style="margin-bottom: 0;">
             <div class="control-header">
               <span data-i18n="taskLabel">Task Type &amp; Complexity</span>
             </div>
             <div class="mode-pills">
-              <button class="mode-btn" id="mode-lookup" onclick="setMode('lookup')" data-i18n="modeLookup">Quick Symbol Lookup</button>
-              <button class="mode-btn active" id="mode-patch" onclick="setMode('patch')" data-i18n="modePatch">Standard Bug Fix / Patch</button>
-              <button class="mode-btn" id="mode-refactor" onclick="setMode('refactor')" data-i18n="modeRefactor">Cross-Module Refactor</button>
+              <button class="mode-btn" id="mode-lookup" onclick="setMode('lookup')" data-i18n="modeLookup">Symbol / Bug Trace (MCP)</button>
+              <button class="mode-btn active" id="mode-patch" onclick="setMode('patch')" data-i18n="modePatch">Large Single File / Patch</button>
+              <button class="mode-btn" id="mode-refactor" onclick="setMode('refactor')" data-i18n="modeRefactor">Full Repo Overview (CLI)</button>
             </div>
           </div>
         </div>
         <div class="calc-result">
           <div class="res-row">
-            <span style="color:var(--muted);" data-i18n="resTierLabel">Project Tier</span>
-            <strong id="res-tier">Large Open-Source / Framework (80–300 KLOC)</strong>
+            <span style="color:var(--muted);" data-i18n="resTierLabel">Project Fit</span>
+            <strong id="res-tier">Sweet Spot: Small–Medium Repo (10–50 KLOC)</strong>
           </div>
           <div class="res-row">
             <span style="color:var(--muted);" data-i18n="resBudgetLabel">Recommended Budget</span>
-            <strong id="res-budget" style="color:var(--accent);">32,768 tokens (32K)</strong>
+            <strong id="res-budget" style="color:var(--accent);">8,000 tokens (MCP) / 16,000 (CLI)</strong>
           </div>
           <div class="res-row">
             <span style="color:var(--muted);" data-i18n="resFullLabel">Est. Un-sliced Full Repo</span>
-            <span id="res-full">~1,440,000 tokens</span>
+            <span id="res-full">~360,000 tokens</span>
           </div>
           <div class="res-row">
             <span style="color:var(--muted);" data-i18n="resSaveLabel">Est. Token Savings</span>
-            <strong id="res-save" style="color:var(--green);">97.7%</strong>
+            <strong id="res-save" style="color:var(--green);">97.8%</strong>
           </div>
           <div class="cmd-box">
-            <span id="cmd-text">npx @grundy40/contextslice "your query" --budget 32768</span>
+            <span id="cmd-text">npx @grundy40/contextslice "your query" --budget 16000</span>
             <button class="copy-btn" id="copy-btn" onclick="copyCmd()" data-i18n="copyBtn">Copy CLI</button>
           </div>
         </div>
@@ -475,44 +475,45 @@
         </div>
 
         <div class="chart-card">
-          <div class="chart-title" data-i18n="chart2Title">Fig 2. Project Scale (KLOC) vs. Recommended Budget Curve</div>
+          <div class="chart-title" data-i18n="chart2Title">Fig 2. Project Scale (KLOC) vs. v0.4.8 Budget Guide</div>
           <svg viewBox="0 0 460 250" width="100%" height="auto">
             <line x1="55" y1="30" x2="55" y2="195" stroke="#334155" stroke-width="1"/>
             <line x1="55" y1="195" x2="425" y2="195" stroke="#334155" stroke-width="1"/>
             <line x1="55" y1="45" x2="425" y2="45" stroke="#f59e0b" stroke-dasharray="5,4" stroke-width="1.2"/>
             <line x1="55" y1="82" x2="425" y2="82" stroke="#1e293b" stroke-dasharray="4"/>
             <line x1="55" y1="120" x2="425" y2="120" stroke="#1e293b" stroke-dasharray="4"/>
-            <line x1="55" y1="158" x2="425" y2="158" stroke="#1e293b" stroke-dasharray="4"/>
-            <text x="48" y="48" fill="#f59e0b" font-size="10" font-weight="bold" text-anchor="end">64K</text>
-            <text x="48" y="85" fill="#94a3b8" font-size="10" text-anchor="end">48K</text>
-            <text x="48" y="123" fill="#94a3b8" font-size="10" text-anchor="end">32K</text>
-            <text x="48" y="161" fill="#94a3b8" font-size="10" text-anchor="end">16K</text>
+            <line x1="55" y1="158" x2="425" y2="158" stroke="#10b981" stroke-dasharray="4,3" stroke-width="1.1"/>
+            <text x="48" y="48" fill="#f59e0b" font-size="10" font-weight="bold" text-anchor="end">32K</text>
+            <text x="48" y="85" fill="#94a3b8" font-size="10" text-anchor="end">24K</text>
+            <text x="48" y="123" fill="#94a3b8" font-size="10" text-anchor="end">16K</text>
+            <text x="48" y="161" fill="#10b981" font-size="10" font-weight="bold" text-anchor="end">8K</text>
             <text x="48" y="198" fill="#94a3b8" font-size="10" text-anchor="end">0K</text>
-            <text x="80" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">10K</text>
-            <text x="160" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">50K</text>
-            <text x="245" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">150K</text>
-            <text x="330" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">400K</text>
-            <text x="405" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">1,000K</text>
-            <text x="320" y="38" fill="#f59e0b" font-size="10" font-weight="bold" data-i18n="svgCap">64K Sweet-Spot Cap</text>
+            <text x="80" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">5K</text>
+            <text x="160" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">15K</text>
+            <text x="245" y="212" fill="#10b981" font-size="10" font-weight="bold" text-anchor="middle">30K</text>
+            <text x="330" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">50K</text>
+            <text x="405" y="212" fill="#94a3b8" font-size="10" text-anchor="middle">100K+</text>
+            <text x="305" y="38" fill="#f59e0b" font-size="10" font-weight="bold" data-i18n="svgCap">32K CLI / Web Ceiling</text>
+            <text x="295" y="152" fill="#10b981" font-size="9.5" font-weight="bold" data-i18n="svgMcpCap">8K MCP Inline Default (38KB cap)</text>
             <defs>
               <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32"/>
                 <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0"/>
               </linearGradient>
             </defs>
-            <path d="M 80 176 Q 125 166, 160 158 T 245 120 T 330 62 L 405 45 L 405 195 L 80 195 Z" fill="url(#areaGrad)"/>
-            <path d="M 80 176 Q 125 166, 160 158 T 245 120 T 330 62 L 405 45" fill="none" stroke="#38bdf8" stroke-width="3"/>
+            <path d="M 80 176 Q 125 162, 160 158 T 245 120 T 330 62 L 405 45 L 405 195 L 80 195 Z" fill="url(#areaGrad)"/>
+            <path d="M 80 176 Q 125 162, 160 158 T 245 120 T 330 62 L 405 45" fill="none" stroke="#38bdf8" stroke-width="3"/>
             <circle cx="80" cy="176" r="4.5" fill="#38bdf8"/>
-            <circle cx="160" cy="158" r="4.5" fill="#38bdf8"/>
+            <circle cx="160" cy="158" r="4.5" fill="#10b981"/>
             <circle cx="245" cy="120" r="5" fill="#10b981"/>
             <circle cx="330" cy="62" r="4.5" fill="#38bdf8"/>
             <circle cx="405" cy="45" r="4.5" fill="#f59e0b"/>
-            <text x="80" y="167" fill="#e2e8f0" font-size="9.5" text-anchor="middle">8K</text>
-            <text x="160" y="149" fill="#e2e8f0" font-size="9.5" text-anchor="middle">16K</text>
-            <text x="245" y="109" fill="#10b981" font-size="10" font-weight="bold" text-anchor="middle">32K</text>
-            <text x="330" y="54" fill="#e2e8f0" font-size="9.5" text-anchor="middle">48K–64K</text>
-            <text x="405" y="61" fill="#f59e0b" font-size="9.5" font-weight="bold" text-anchor="middle">64K</text>
-            <text x="240" y="236" fill="#94a3b8" font-size="10" text-anchor="middle" data-i18n="svgXAxis">Codebase Size (Thousand Lines of Code / KLOC)</text>
+            <text x="80" y="167" fill="#e2e8f0" font-size="9.5" text-anchor="middle">4K–8K</text>
+            <text x="160" y="149" fill="#10b981" font-size="9.5" font-weight="bold" text-anchor="middle">8K</text>
+            <text x="245" y="109" fill="#10b981" font-size="10" font-weight="bold" text-anchor="middle">16K</text>
+            <text x="330" y="54" fill="#e2e8f0" font-size="9.5" text-anchor="middle">24K–32K</text>
+            <text x="405" y="61" fill="#f59e0b" font-size="9.5" font-weight="bold" text-anchor="middle">32K (SCIP &gt;100K)</text>
+            <text x="240" y="236" fill="#94a3b8" font-size="10" text-anchor="middle" data-i18n="svgXAxis">Codebase Size (Sweet Spot: 10–50 KLOC)</text>
           </svg>
         </div>
       </div>
@@ -564,47 +565,47 @@
     </div>
 
     <div class="section">
-      <h2 data-i18n="guideTitle">4. Project Scale &amp; Budget Sizing Matrix</h2>
-      <p class="section-desc" data-i18n="guideDesc">Choose the optimal --budget setting based on repository scale and architectural coupling.</p>
+      <h2 data-i18n="guideTitle">4. v0.4.8 Budget Sizing &amp; Sweet-Spot Matrix</h2>
+      <p class="section-desc" data-i18n="guideDesc">Aligned with v0.4.8 defaults: keep MCP responses strictly inline under 38,000 chars, and reserve 16K–32K for CLI or Web UI architecture views.</p>
       <div style="overflow-x: auto;">
         <table>
           <thead>
             <tr>
-              <th data-i18n="gTier">Project Tier</th>
-              <th data-i18n="gSize">Codebase Size</th>
+              <th data-i18n="gTier">Scenario / Mode</th>
+              <th data-i18n="gSize">Target Scope</th>
               <th data-i18n="gBudget">Recommended Budget</th>
-              <th data-i18n="gSave">Est. Savings</th>
-              <th data-i18n="gUse">Use Case &amp; Notes</th>
+              <th data-i18n="gSave">Token Savings</th>
+              <th data-i18n="gUse">Behavior &amp; Transport Guard</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong data-i18n="t1Name">Micro / Scripts</strong></td>
-              <td>&lt; 20 KLOC</td>
-              <td><code>8,192 – 16,384</code></td>
-              <td>70% – 85%</td>
-              <td data-i18n="t1Desc">Files are typically &lt; 300 lines; 16K easily fits the full call chain.</td>
+              <td><strong data-i18n="t1Name">MCP Inline Default (<code>ctxslice-mcp</code>)</strong></td>
+              <td>10–50 KLOC / Single File</td>
+              <td><code style="color:var(--green);font-weight:bold;">8,000</code></td>
+              <td>75% – 92%</td>
+              <td data-i18n="t1Desc">Enforces <code>max_inline_chars = 38,000</code> hard guard for 100% inline delivery without temp-file spills.</td>
             </tr>
             <tr>
-              <td><strong data-i18n="t2Name">Small–Medium App</strong></td>
-              <td>20 – 80 KLOC</td>
-              <td><code>16,384 – 32,768</code></td>
-              <td>85% – 92%</td>
-              <td data-i18n="t2Desc">Cross-module imports increase; 32K is recommended for standard bug fixes.</td>
+              <td><strong data-i18n="t2Name">Symbol / Bug Trace (with <code>query</code>)</strong></td>
+              <td>Targeted Call Chain</td>
+              <td><code>4,000 – 8,000</code></td>
+              <td>80% – 95%</td>
+              <td data-i18n="t2Desc">Returns matched <code>&lt;focal&gt;</code> implementations + 1/2-hop skeletons cleanly inside MCP inline limits.</td>
             </tr>
             <tr>
-              <td><strong data-i18n="t3Name">Large Framework (Golden Baseline)</strong></td>
-              <td>80 – 300 KLOC</td>
-              <td><code style="color:var(--green);font-weight:bold;">32,768 (32K)</code></td>
+              <td><strong data-i18n="t3Name">Large Monolithic File (empty <code>query</code>)</strong></td>
+              <td>1,000 – 15,000+ lines</td>
+              <td><code>8,000</code> (MCP) / <code>16,000</code> (CLI)</td>
               <td>85% – 96%</td>
-              <td data-i18n="t3Desc">Validated on Hono/HTTPX/Gin: 100% class &amp; helper retention with zero hallucinations.</td>
+              <td data-i18n="t3Desc">Triggers Outline-First 1-line <code>&lt;skeleton&gt;</code> map (<code>0 full</code>) + <code>Coverage</code> summary; expand via <code>expand_skeleton_cluster</code>.</td>
             </tr>
             <tr>
-              <td><strong data-i18n="t4Name">Enterprise Monorepo</strong></td>
-              <td>&gt; 300 KLOC</td>
-              <td><code style="color:var(--amber);font-weight:bold;">49,152 – 65,536</code></td>
-              <td>95% – 99%</td>
-              <td data-i18n="t4Desc">Multi-service architectures; cap at 64K for daily tasks to preserve attention density.</td>
+              <td><strong data-i18n="t4Name">Whole-Repo Architecture (CLI / Web UI)</strong></td>
+              <td>10–50 KLOC (CLI / Web)</td>
+              <td><code style="color:var(--accent);font-weight:bold;">16,000 – 32,768</code></td>
+              <td>70% – 90%</td>
+              <td data-i18n="t4Desc">Best for terminal/browser exports outside MCP inline caps; validated at 100% patch pass rate at 32K.</td>
             </tr>
           </tbody>
         </table>
@@ -612,24 +613,24 @@
     </div>
 
     <div class="section">
-      <h2 data-i18n="whyTitle">5. Deep Dive: Why Cap Enterprise Monorepos at 64K Instead of 128K?</h2>
-      <p class="section-desc" data-i18n="whyDesc">Intuitively, larger budgets seem safer. In AST call-graph slicing, however, blindly pushing budgets to 128K degrades both accuracy and speed:</p>
+      <h2 data-i18n="whyTitle">5. Sweet Spot, Known Limitations &amp; Architectural Trade-offs</h2>
+      <p class="section-desc" data-i18n="whyDesc">ContextSlice is engineered to be zero-dependency, zero-daemon, and instant on local codebases—here is where it shines and where complementary tools fit better:</p>
       <div class="faq-grid">
         <div class="faq-card">
-          <h3 data-i18n="f1Title">① Diminishing Signal-to-Noise Ratio</h3>
-          <p data-i18n="f1Desc">Relevant entry points, upstream callers, downstream helpers, and interfaces for a specific task are already 100% captured within <strong>32K–64K</strong>. Forcing 128K forces the slicer to pad the remaining 64K with low-relevance peripheral files—pure noise.</p>
+          <h3 data-i18n="f1Title">① The Sweet Spot (10–50 KLOC &amp; Mega-Files)</h3>
+          <p data-i18n="f1Desc">Too big for full-repo dump tools like <code>repomix</code> (100K+ tokens), yet too lean for heavy indexing servers or vector DBs. Combined with <code>v0.4.8</code> <strong>Outline-First</strong> maps and the <strong>38KB inline guard</strong>, massive 1K–15K+ line files stay navigable without temp-file truncation.</p>
         </div>
         <div class="faq-card">
-          <h3 data-i18n="f2Title">② Lost-in-the-Middle Attention Dilution</h3>
-          <p data-i18n="f2Desc">Even on 128K+ context models, empirical studies show attention weights on mid-prompt details drop sharply past 64K. Extra noise does <strong>not</strong> improve patch pass rates; it increases edge-case oversights while doubling latency and API costs.</p>
+          <h3 data-i18n="f2Title">② Static Call-Graph Boundaries</h3>
+          <p data-i18n="f2Desc">Dependency tracing relies on static Tree-sitter AST parsing. In codebases heavily driven by dependency injection (DI), dynamic reflection, event buses, or microservice RPC, static tracing stops at interface boundaries—pair with native <code>ripgrep</code> or LSP for cross-interface lookups.</p>
         </div>
         <div class="faq-card">
-          <h3 data-i18n="f3Title">③ Iterative 32K–64K Slices Beat One 128K Dump</h3>
-          <p data-i18n="f3Desc">For changes spanning 10 microservices in a million-line monorepo, splitting the work into 2–3 focused sub-tasks sliced at <strong>32K–64K</strong> each yields far higher first-pass compile accuracy than stuffing everything into one 128K prompt.</p>
+          <h3 data-i18n="f3Title">③ On-the-Fly Parsing (No Disk Index)</h3>
+          <p data-i18n="f3Desc">Files are parsed dynamically on demand (backed by an in-memory <code>mtime</code> cache) with zero background daemon or external API keys. On monorepos exceeding ~100 KLOC or 5,000+ files, cold-start scans incur noticeable I/O &amp; CPU latency—use Sourcegraph SCIP or IDE pre-indexing there.</p>
         </div>
       </div>
       <div class="callout" data-i18n="whyCallout">
-        <strong>⚡ When is 96K – 128K actually justified?</strong> Only in two edge cases: (1) <strong>Repo-wide signature refactoring</strong> where a core interface changes and dozens of downstream implementations must be updated simultaneously; (2) <strong>Legacy mega-files</strong> where single files exceed 3,000–5,000 tightly coupled lines.
+        <strong>⚡ Why MCP Defaults to 8,000 + 38,000 Chars (Not 32K–64K):</strong> Most MCP hosts spill tool outputs above ~40–50KB into temp files, forcing extra read turns and defeating token savings. Keeping single-turn MCP responses compact and pairing Outline-First maps with <code>expand_skeleton_cluster</code> beats dumping massive context blobs.
       </div>
     </div>
 
@@ -641,39 +642,40 @@
   <script>
     const i18n = {
       en: {
-        heroTag: "Cross-File Call-Graph & Real-World Code-Patch Benchmark",
-        heroTitle: "ContextSlice Performance Benchmark & Golden Budget Guide",
-        heroDesc: "Evaluated on cross-file bug-fixing and refactoring tasks across Hono (TypeScript), HTTPX (Python), and Gin (Go) — demonstrating how the 32K default slice achieves 100% code-patching accuracy while cutting over 85% of token costs.",
-        kpi1Label: "32K Slice Patch Pass Rate",
+        heroTag: "v0.4.8 • Sweet Spot, Inline Guard & Cross-File Benchmark",
+        heroTitle: "ContextSlice Benchmark, Sweet Spot & v0.4.8 Budget Guide",
+        heroDesc: "Built for 10–50 KLOC repositories and 1,000–15,000+ line monolithic files: ctxslice-mcp defaults to 8,000 tokens with a 38,000-char inline transport guard and Outline-First maps, while CLI/Web retain 32K (100% patch accuracy across Hono, HTTPX, and Gin at -85.1% tokens).",
+        kpi1Label: "32K CLI Slice Patch Pass Rate",
         kpi1Sub: "Matches full core directory with zero hallucinations",
-        kpi2Label: "Average Token Reduction",
-        kpi2Sub: "Drops single-query input from ~215K to 32K tokens",
-        kpi3Label: "Golden Default Budget",
-        kpi3Sub: "Recommended baseline for CLI & MCP Server",
-        kpi4Label: "Enterprise Monorepo Sweet Cap",
-        kpi4Sub: "Balances full dependency depth with high LLM attention",
+        kpi2Label: "Sweet-Spot Token Reduction",
+        kpi2Sub: "85.1% average savings in cross-repo benchmark",
+        kpi3Label: "Scoped Default Budgets",
+        kpi3Sub: "MCP Inline Default: 8,000 | CLI & Web UI: 32,768",
+        kpi4Label: "MCP Inline Transport Guard",
+        kpi4Sub: "Hard output ceiling preventing host temp-file spills",
         calcTitle: "1. Interactive Project Budget Calculator",
         calcDesc: "Adjust codebase size (KLOC) and task complexity to calculate the optimal --budget parameter and estimated token savings.",
         klocLabel: "Codebase Size (KLOC)",
         taskLabel: "Task Type & Complexity",
-        modeLookup: "Quick Symbol Lookup",
-        modePatch: "Standard Bug Fix / Patch",
-        modeRefactor: "Cross-Module Refactor",
-        resTierLabel: "Project Tier",
+        modeLookup: "Symbol / Bug Trace (MCP)",
+        modePatch: "Large Single File / Patch",
+        modeRefactor: "Full Repo Overview (CLI)",
+        resTierLabel: "Project Fit",
         resBudgetLabel: "Recommended Budget",
         resFullLabel: "Est. Un-sliced Full Repo",
         resSaveLabel: "Est. Token Savings",
         copyBtn: "Copy CLI",
         copiedBtn: "Copied!",
         chartSecTitle: "2. Benchmark Results & Budget Scaling Curves",
-        chartSecDesc: "Left: Code-patching pass rate vs. average token usage across budgets. Right: Recommended budget sweet-spot curve by project scale.",
+        chartSecDesc: "Left: Code-patching pass rate vs. average token usage across budgets. Right: v0.4.8 recommended budget curve across the 10–50 KLOC sweet spot.",
         chart1Title: "Fig 1. Code-Patch Pass Rate vs. Avg. Token Usage",
         svgFull: "Full Core",
         svgLegPass: "Patch Pass Rate (%)",
         svgLegTok: "Avg. Token Usage",
-        chart2Title: "Fig 2. Project Scale (KLOC) vs. Recommended Budget Curve",
-        svgCap: "64K Sweet-Spot Cap",
-        svgXAxis: "Codebase Size (Thousand Lines of Code / KLOC)",
+        chart2Title: "Fig 2. Project Scale (KLOC) vs. v0.4.8 Budget Guide",
+        svgCap: "32K CLI / Web Ceiling",
+        svgMcpCap: "8K MCP Inline Default (38KB cap)",
+        svgXAxis: "Codebase Size (Sweet Spot: 10–50 KLOC)",
         benchTitle: "3. Hardcore Code-Patch Breakdown by Repository",
         benchDesc: "Each task requires tracing upstream entry points, downstream helpers, and class field definitions to produce idiomatic patches.",
         thRepo: "Repo / Lang",
@@ -689,65 +691,66 @@
         httpx16Note: "Hallucinated _connect_timeout",
         httpx8Note: "Relied on prior training",
         taskGin: "Refactor <code>Engine.Run()</code> to validate empty address after <code>resolveAddress(addr)</code> and preserve <code>engine.Handler()</code>.",
-        guideTitle: "4. Project Scale & Budget Sizing Matrix",
-        guideDesc: "Choose the optimal --budget setting based on repository scale and architectural coupling.",
-        gTier: "Project Tier",
-        gSize: "Codebase Size",
+        guideTitle: "4. v0.4.8 Budget Sizing & Sweet-Spot Matrix",
+        guideDesc: "Aligned with v0.4.8 defaults: keep MCP responses strictly inline under 38,000 chars, and reserve 16K–32K for CLI or Web UI architecture views.",
+        gTier: "Scenario / Mode",
+        gSize: "Target Scope",
         gBudget: "Recommended Budget",
-        gSave: "Est. Savings",
-        gUse: "Use Case & Notes",
-        t1Name: "Micro / Scripts",
-        t1Desc: "Files are typically < 300 lines; 16K easily fits the full call chain.",
-        t2Name: "Small–Medium App",
-        t2Desc: "Cross-module imports increase; 32K is recommended for standard bug fixes.",
-        t3Name: "Large Framework (Golden Baseline)",
-        t3Desc: "Validated on Hono/HTTPX/Gin: 100% class & helper retention with zero hallucinations.",
-        t4Name: "Enterprise Monorepo",
-        t4Desc: "Multi-service architectures; cap at 64K for daily tasks to preserve attention density.",
-        whyTitle: "5. Deep Dive: Why Cap Enterprise Monorepos at 64K Instead of 128K?",
-        whyDesc: "Intuitively, larger budgets seem safer. In AST call-graph slicing, however, blindly pushing budgets to 128K degrades both accuracy and speed:",
-        f1Title: "① Diminishing Signal-to-Noise Ratio",
-        f1Desc: "Relevant entry points, upstream callers, downstream helpers, and interfaces for a specific task are already 100% captured within <strong>32K–64K</strong>. Forcing 128K forces the slicer to pad the remaining 64K with low-relevance peripheral files—pure noise.",
-        f2Title: "② Lost-in-the-Middle Attention Dilution",
-        f2Desc: "Even on 128K+ context models, empirical studies show attention weights on mid-prompt details drop sharply past 64K. Extra noise does <strong>not</strong> improve patch pass rates; it increases edge-case oversights while doubling latency and API costs.",
-        f3Title: "③ Iterative 32K–64K Slices Beat One 128K Dump",
-        f3Desc: "For changes spanning 10 microservices in a million-line monorepo, splitting the work into 2–3 focused sub-tasks sliced at <strong>32K–64K</strong> each yields far higher first-pass compile accuracy than stuffing everything into one 128K prompt.",
-        whyCallout: "<strong>⚡ When is 96K – 128K actually justified?</strong> Only in two edge cases: (1) <strong>Repo-wide signature refactoring</strong> where a core interface changes and dozens of downstream implementations must be updated simultaneously; (2) <strong>Legacy mega-files</strong> where single files exceed 3,000–5,000 tightly coupled lines."
+        gSave: "Token Savings",
+        gUse: "Behavior & Transport Guard",
+        t1Name: "MCP Inline Default (<code>ctxslice-mcp</code>)",
+        t1Desc: "Enforces <code>max_inline_chars = 38,000</code> hard guard for 100% inline delivery without temp-file spills.",
+        t2Name: "Symbol / Bug Trace (with <code>query</code>)",
+        t2Desc: "Returns matched <code>&lt;focal&gt;</code> implementations + 1/2-hop skeletons cleanly inside MCP inline limits.",
+        t3Name: "Large Monolithic File (empty <code>query</code>)",
+        t3Desc: "Triggers Outline-First 1-line <code>&lt;skeleton&gt;</code> map (<code>0 full</code>) + <code>Coverage</code> summary; expand via <code>expand_skeleton_cluster</code>.",
+        t4Name: "Whole-Repo Architecture (CLI / Web UI)",
+        t4Desc: "Best for terminal/browser exports outside MCP inline caps; validated at 100% patch pass rate at 32K.",
+        whyTitle: "5. Sweet Spot, Known Limitations & Architectural Trade-offs",
+        whyDesc: "ContextSlice is engineered to be zero-dependency, zero-daemon, and instant on local codebases—here is where it shines and where complementary tools fit better:",
+        f1Title: "① The Sweet Spot (10–50 KLOC & Mega-Files)",
+        f1Desc: "Too big for full-repo dump tools like <code>repomix</code> (100K+ tokens), yet too lean for heavy indexing servers or vector DBs. Combined with <code>v0.4.8</code> <strong>Outline-First</strong> maps and the <strong>38KB inline guard</strong>, massive 1K–15K+ line files stay navigable without temp-file truncation.",
+        f2Title: "② Static Call-Graph Boundaries",
+        f2Desc: "Dependency tracing relies on static Tree-sitter AST parsing. In codebases heavily driven by dependency injection (DI), dynamic reflection, event buses, or microservice RPC, static tracing stops at interface boundaries—pair with native <code>ripgrep</code> or LSP for cross-interface lookups.",
+        f3Title: "③ On-the-Fly Parsing (No Disk Index)",
+        f3Desc: "Files are parsed dynamically on demand (backed by an in-memory <code>mtime</code> cache) with zero background daemon or external API keys. On monorepos exceeding ~100 KLOC or 5,000+ files, cold-start scans incur noticeable I/O &amp; CPU latency—use Sourcegraph SCIP or IDE pre-indexing there.",
+        whyCallout: "<strong>⚡ Why MCP Defaults to 8,000 + 38,000 Chars (Not 32K–64K):</strong> Most MCP hosts spill tool outputs above ~40–50KB into temp files, forcing extra read turns and defeating token savings. Keeping single-turn MCP responses compact and pairing Outline-First maps with <code>expand_skeleton_cluster</code> beats dumping massive context blobs."
       },
       zh: {
-        heroTag: "跨檔案呼叫鏈追蹤 & 實戰改碼基準評測",
-        heroTitle: "ContextSlice 實戰效能評測與 Budget 黃金配置指南",
-        heroDesc: "基於 Hono (TypeScript)、HTTPX (Python)、Gin (Go) 三大真實開源專案的跨檔案修 Bug 與重構實測，量化驗證 32K 預設切片如何實現 100% 改碼準確率並節省超過 85% Token 成本。",
-        kpi1Label: "32K 切片改碼通過率",
+        heroTag: "v0.4.8 • 最佳甜蜜點、Inline 護欄與實戰評測",
+        heroTitle: "ContextSlice 效能評測、適用場景與 v0.4.8 Budget 指南",
+        heroDesc: "專為 10–50 KLOC 中小型專案與 1,000–15,000+ 行超大單檔打造：ctxslice-mcp 預設 8,000 Tokens 搭配 38,000 字元硬性 Inline 護欄與 Outline-First 大綱地圖；CLI / 網頁版維持 32K（於 Hono、HTTPX、Gin 實測達 100% 改碼準確率並省下 85.1% Tokens）。",
+        kpi1Label: "32K CLI 切片改碼通過率",
         kpi1Sub: "與完整核心目錄完全一致，零幻覺",
-        kpi2Label: "平均 Token 節省幅度",
-        kpi2Sub: "單次查詢從 ~215K 降至 32K Tokens",
-        kpi3Label: "中大型專案黃金預設",
-        kpi3Sub: "CLI 與 MCP Server 推薦統一基準線",
-        kpi4Label: "超大型 Monorepo 甜蜜上限",
-        kpi4Sub: "兼顧完整依賴鏈與高注意力密度",
+        kpi2Label: "甜蜜點平均 Token 節省",
+        kpi2Sub: "70%–90% 節省幅度（跨專案實測平均 -85.1%）",
+        kpi3Label: "分流預設預算基準",
+        kpi3Sub: "MCP Inline 預設 8,000 ｜ CLI 與網頁版 32,768",
+        kpi4Label: "MCP Inline 傳輸護欄",
+        kpi4Sub: "硬性 38,000 字元上限，防止 Host 轉存暫存檔截斷",
         calcTitle: "1. 互動式專案 Budget 配置計算器",
-        calcDesc: "調整專案程式碼規模（KLOC）與任務複雜度，即時取得最佳 --budget 參數與預估 Token 節省率。",
+        calcDesc: "調整專案程式碼規模（KLOC）與任務模式，取得符合 v0.4.8 規範的建議 --budget 參數與預估節省率。",
         klocLabel: "專案程式碼規模 (KLOC)",
-        taskLabel: "任務類型與複雜度",
-        modeLookup: "快速符號查詢",
-        modePatch: "標準修 Bug / 改碼",
-        modeRefactor: "跨模組重構",
-        resTierLabel: "專案分級",
+        taskLabel: "任務模式與場景",
+        modeLookup: "特定符號 / Bug 追蹤 (MCP)",
+        modePatch: "大型單檔探索 / 修補",
+        modeRefactor: "全專案架構概覽 (CLI)",
+        resTierLabel: "專案規模定位",
         resBudgetLabel: "建議 Budget 額度",
         resFullLabel: "未切片全庫估算",
         resSaveLabel: "預估節省 Token 比例",
         copyBtn: "複製指令",
         copiedBtn: "已複製！",
-        chartSecTitle: "2. 實測數據與配置曲線視覺化",
-        chartSecDesc: "左圖展示不同 Budget 下的跨檔案改碼通過率與 Token 消耗；右圖呈現隨專案規模成長的建議 Budget 配置曲線。",
+        chartSecTitle: "2. 實測數據與 v0.4.8 預算配置曲線",
+        chartSecDesc: "左圖展示不同 Budget 下的跨檔案改碼通過率與 Token 消耗；右圖呈現 10–50 KLOC 甜蜜點區間的建議預算曲線。",
         chart1Title: "圖 1：硬核改碼通過率 vs. 平均 Token 消耗",
         svgFull: "全核心目錄",
         svgLegPass: "改碼通過率 (%)",
         svgLegTok: "平均 Token 消耗",
-        chart2Title: "圖 2：專案規模 (KLOC) vs. 建議 Budget 甜蜜曲線",
-        svgCap: "64K 黃金甜蜜上限",
-        svgXAxis: "專案規模（千行程式碼 / KLOC）",
+        chart2Title: "圖 2：專案規模 (KLOC) vs. v0.4.8 預算建議曲線",
+        svgCap: "32K CLI / 網頁版上限",
+        svgMcpCap: "8K MCP Inline 預設（38KB 護欄）",
+        svgXAxis: "專案規模（最佳甜蜜點：10–50 KLOC）",
         benchTitle: "3. 硬核實戰任務逐題表現明細",
         benchDesc: "每道題目皆要求 AI 追蹤上游進入點、下游輔助函式與類別欄位定義，並產出符合專案原生架構的修補程式碼。",
         thRepo: "專案 / 語言",
@@ -763,30 +766,30 @@
         httpx16Note: "屬性誤猜成 _connect_timeout",
         httpx8Note: "仰賴預訓練記憶猜中",
         taskGin: "重構 <code>Engine.Run()</code>，在 <code>resolveAddress(addr)</code> 後檢查空位址並保留 <code>engine.Handler()</code>。",
-        guideTitle: "4. 專案規模與 Budget 配置總表",
-        guideDesc: "依照程式碼行數與任務類型選擇最適合的 --budget 額度。",
-        gTier: "專案分級",
-        gSize: "程式碼規模",
+        guideTitle: "4. v0.4.8 預算建議與甜蜜點矩陣",
+        guideDesc: "完全對齊 v0.4.8 實作：MCP 預設嚴守 8,000 Tokens ＋ 38,000 字元 Inline 護欄，16K–32K 留給 CLI 或網頁版跨模組輸出。",
+        gTier: "使用模式 / 場景",
+        gSize: "適用範圍",
         gBudget: "建議 Budget",
-        gSave: "預期節省率",
-        gUse: "適用場景與說明",
-        t1Name: "小型專案 / 微服務",
-        t1Desc: "單一檔案通常 < 300 行，16K 即可完整容納上下游呼叫鏈。",
-        t2Name: "中型應用 / 函式庫",
-        t2Desc: "跨模組依賴開始增加，標準修 Bug 與功能開發建議直接設為 32K。",
-        t3Name: "中大型開源專案（黃金基準）",
-        t3Desc: "Hono / HTTPX / Gin 實測驗證，100% 保留複雜類別上下文且零幻覺。",
-        t4Name: "超大型 Monorepo",
-        t4Desc: "多服務架構與深層依賴鏈；建議以 64K 作為常態甜蜜上限。",
-        whyTitle: "5. 架構深度解析：為什麼超大型專案建議上限只用 64K，而不是 128K？",
-        whyDesc: "許多開發者直覺認為「Budget 開得越大、塞進越多程式碼，AI 回答就越準」。但在 AST 精準切片架構下，無腦把預算拉高到 128K 反而會導致效能與準確率雙重退化：",
-        f1Title: "① 資訊密度遞減定律（訊噪比下降）",
-        f1Desc: "透過 AST 呼叫鏈（Call Graph）展開時，與特定任務真正相關的核心進入點、上下游函式與介面定義，在 <strong>32K ~ 64K</strong> 內就已 100% 完整涵蓋。若強行拉高到 128K，演算法為了填滿剩餘額度，只能被迫塞入低相關度的邊緣模組與間接依賴，這些多出來的 64K 幾乎全是低訊噪比雜訊（Noise）。",
-        f2Title: "② 長上下文注意力稀釋（Lost in the Middle）",
-        f2Desc: "即使模型支援 128K 以上視窗，大量實證均顯示當 Prompt 超過 64K 後，LLM 對中間段落細節的注意力權重會顯著衰減。雜訊變多不僅<strong>不會提高改碼通過率</strong>，反而更容易忽略邊界條件、寫出冗餘邏輯，同時讓首次回應延遲（TTFT）與 API 費用倍增。",
-        f3Title: "③ 「多次精準切片」遠勝「單次暴力塞滿」",
-        f3Desc: "面對跨越 10 個微服務的百萬行級 Monorepo 任務，最佳工程實踐是將需求拆分為 2～3 個獨立子任務，每次以 <strong>32K ~ 64K</strong> 針對單一模組精準切片；這比把整個系統硬塞進單一 128K Prompt 擁有更高的首次編譯通過率。",
-        whyCallout: "<strong>⚡ 什麼極端情況才值得突破 64K（開到 96K – 128K）？</strong> 僅限兩種特殊情境：(1) 修改核心底層介面並需一次性檢查數十個下游實作類別的<strong>全專案簽名重構</strong>；(2) 專案充斥單一檔案高達 3,000～5,000 行且高度耦合的<strong>超巨型遺留單檔（Mega-files）</strong>。"
+        gSave: "預估節省率",
+        gUse: "實際行為與傳輸護欄",
+        t1Name: "MCP Inline 預設模式 (<code>ctxslice-mcp</code>)",
+        t1Desc: "內建 <code>max_inline_chars = 38,000</code> 硬性護欄，確保 100% Inline 交付不被外層 Harness 截斷。",
+        t2Name: "特定符號 / Bug 追蹤（帶 <code>query</code>）",
+        t2Desc: "於 Inline 上限內精準回傳命中 <code>&lt;focal&gt;</code> 實作與 1/2-Hop 骨架。",
+        t3Name: "大型單檔探索（1K–15K+ 行，無 <code>query</code>）",
+        t3Desc: "自動切換 Outline-First 單行 <code>&lt;skeleton&gt;</code> 大綱（<code>0 full</code>）＋ <code>Coverage</code> 摘要，可再呼叫 <code>expand_skeleton_cluster</code>。",
+        t4Name: "全專案架構概覽（CLI / 網頁版）",
+        t4Desc: "適合終端機或瀏覽器匯出完整跨模組視角（不受 MCP Inline 封包限制，32K 實測 100% 改碼通過）。",
+        whyTitle: "5. 最佳甜蜜點、已知限制與架構邊界",
+        whyDesc: "為了維持零依賴、無背景服務且開箱即用的輕量本機體驗，以下誠實說明本工具最適合的場景與設計邊界：",
+        f1Title: "① 最佳甜蜜點（10–50 KLOC 與超大單檔）",
+        f1Desc: "專案大到用 <code>repomix</code> 全量打包會爆 100K+ Tokens，但又不必架設向量資料庫或索引伺服器；搭配 <code>v0.4.8</code> <strong>Outline-First 策略</strong>與 <strong>38KB Inline 護欄</strong>，可讓 1,000–15,000+ 行巨型單檔免落地暫存檔直接導覽。",
+        f2Title: "② 靜態呼叫圖邊界",
+        f2Desc: "依賴靜態 Tree-sitter AST 解析；若專案重度使用依賴注入（DI）、動態反射、Event Bus 或微服務 RPC，靜態追蹤會在介面邊界停止。建議搭配原生 <code>ripgrep</code> 或 LSP 工具進行跨介面引用查詢。",
+        f3Title: "③ 無持久化磁碟索引（On-the-fly Parsing）",
+        f3Desc: "採即時動態掃描（僅搭配記憶體 <code>mtime</code> 快取）、無背景常駐程式也免外部 API Key。若用於超過 ~100 KLOC 或 5,000+ 檔案的超大型 Monorepo，冷啟動會有明顯 I/O 與 CPU 延遲，此類規模建議改用 Sourcegraph SCIP 或 IDE 預索引方案。",
+        whyCallout: "<strong>⚡ 為什麼 MCP 預設限縮在 8,000 ＋ 38,000 字元，而不是 32K–64K？</strong> 多數 MCP Host 在回應超過 ~40–50KB 時會強制轉存暫存檔，導致 Agent 必須額外讀檔並抵消省 Token 效果。保持單輪回應緊湊並結合 Outline-First ＋ <code>expand_skeleton_cluster</code>，實戰表現遠勝一次塞滿巨量上下文。"
       }
     };
 
@@ -819,43 +822,49 @@
       const kloc = parseInt(document.getElementById('kloc-slider').value, 10);
       document.getElementById('kloc-display').textContent = kloc + ' KLOC';
 
-      let baseBudget = 32768;
+      let cliBudget = 16000;
+      let mcpBudget = 8000;
       let tierEn = '';
       let tierZh = '';
 
-      if (kloc < 20) {
-        baseBudget = 16384;
-        tierEn = 'Micro / Scripts (< 20 KLOC)';
-        tierZh = '小型專案 / 微服務 (< 20 KLOC)';
-      } else if (kloc < 80) {
-        baseBudget = 24576;
-        tierEn = 'Small–Medium App (20–80 KLOC)';
-        tierZh = '中型應用 / 函式庫 (20–80 KLOC)';
-      } else if (kloc <= 300) {
-        baseBudget = 32768;
-        tierEn = 'Large Framework (80–300 KLOC)';
-        tierZh = '中大型開源專案 (80–300 KLOC)';
+      if (kloc < 10) {
+        cliBudget = 8000;
+        tierEn = 'Micro / Scripts (< 10 KLOC)';
+        tierZh = '微型工具 / 腳本 (< 10 KLOC)';
+      } else if (kloc <= 50) {
+        cliBudget = 16000;
+        tierEn = 'Sweet Spot: Small–Medium Repo (10–50 KLOC)';
+        tierZh = '最佳甜蜜點：中小型專案 (10–50 KLOC)';
+      } else if (kloc < 100) {
+        cliBudget = 32768;
+        tierEn = 'Medium–Large Repo (50–100 KLOC)';
+        tierZh = '中大型專案 (50–100 KLOC)';
       } else {
-        baseBudget = 65536;
-        tierEn = 'Enterprise Monorepo (> 300 KLOC)';
-        tierZh = '超大型 Monorepo (> 300 KLOC)';
+        cliBudget = 32768;
+        tierEn = 'Beyond Sweet Spot (100+ KLOC — prefer subPath / SCIP)';
+        tierZh = '超過甜蜜點 (100+ KLOC — 建議搭配 subPath 或 SCIP)';
       }
 
+      let activeBudget = cliBudget;
       if (currentMode === 'lookup') {
-        baseBudget = Math.max(8192, Math.round(baseBudget * 0.5));
+        activeBudget = kloc < 15 ? 4000 : mcpBudget;
+      } else if (currentMode === 'patch') {
+        activeBudget = kloc <= 50 ? 16000 : 32768;
       } else if (currentMode === 'refactor') {
-        baseBudget = Math.min(65536, Math.round(baseBudget * 1.5));
+        activeBudget = kloc < 15 ? 16000 : 32768;
       }
 
       const fullTokens = kloc * 12000;
-      const effectiveUsed = Math.min(fullTokens, baseBudget);
+      const effectiveUsed = Math.min(fullTokens, activeBudget);
       const savings = Math.max(0, ((1 - effectiveUsed / fullTokens) * 100)).toFixed(1);
 
       document.getElementById('res-tier').textContent = currentLang === 'zh' ? tierZh : tierEn;
-      document.getElementById('res-budget').textContent = baseBudget.toLocaleString() + ' tokens (' + Math.round(baseBudget / 1024) + 'K)';
+      document.getElementById('res-budget').textContent = currentMode === 'lookup'
+        ? activeBudget.toLocaleString() + ' tokens (MCP inline guard: 38K chars)'
+        : activeBudget.toLocaleString() + ' tokens (CLI) / 8,000 (MCP)';
       document.getElementById('res-full').textContent = '~' + fullTokens.toLocaleString() + ' tokens';
       document.getElementById('res-save').textContent = savings + '%';
-      document.getElementById('cmd-text').textContent = `npx @grundy40/contextslice "your query" --budget ${baseBudget}`;
+      document.getElementById('cmd-text').textContent = `npx @grundy40/contextslice "your query" --budget ${activeBudget}`;
     }
 
     function copyCmd() {
