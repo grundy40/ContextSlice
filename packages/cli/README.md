@@ -52,6 +52,8 @@ Prefer a visual browser UI? Try the **Live Demo** at [https://grundy40.github.io
 1. `get_context_slice` — Primary code-reading tool (Tree-sitter WASM / state-machine structural parser + True Call Graph + TF-IDF).
 2. `expand_skeleton_cluster` — On-demand symbol expander for folded skeleton hubs.
 
+> **MCP Parameter Validation (`v0.4.6+`)**: Both tools require an explicit `projectPath` (no silent `cwd` fallback). Calling `get_context_slice` on a directory without `query` (or `query: null`) returns a compact `<parameter_error>` instead of a file tree; pass `query=""` explicitly when you want a `file_tree_empty_query` overview, or point `projectPath` / `subPath` to a single file for `single-file-slice`.
+
 ### Claude Code (`npx` Zero-Setup)
 
 ```bash

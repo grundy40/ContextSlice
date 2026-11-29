@@ -3374,19 +3374,19 @@ function expandQueryTerms(query) {
 
 const TOOL_DEF = {
   name: 'get_context_slice',
-  description: 'PRIMARY code-reading tool (${APP_VERSION}) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Near-Duplicate Stub Folding, and Dual-State File Tree.',
+  description: 'PRIMARY code-reading tool (${APP_VERSION}) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Near-Duplicate Stub Folding, Parameter Validation, and Dual-State File Tree.',
   annotations: { readOnlyHint: true },
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Task or symbol keywords (Supports CJK + bilingual matching; omit or pass "" to return repository file tree for directories, or direct single-file slice when targeting a single file)' },
-      projectPath: { type: 'string', description: 'Absolute path to target project directory or single file' },
-      subPath: { type: 'string', description: 'Optional sub-directory or single file path relative to projectPath (e.g. src/auth or ai_test.html)' },
+      query: { type: 'string', description: 'Task or symbol keywords (Supports CJK + bilingual matching). Absent/null query on a directory returns a <parameter_error>; pass "" explicitly for a repository file-tree overview, or omit/pass "" when targeting a single file for a direct single-file slice.' },
+      projectPath: { type: 'string', description: 'Required. Absolute path to target project directory or single file. Absent/null projectPath returns a <parameter_error> (does not fall back to server cwd).' },
+      subPath: { type: 'string', description: 'Optional sub-directory or single file path relative to projectPath (e.g. src/auth or index.html)' },
       budget: { type: 'number', description: 'Max token budget (default ${config.budgetTokens})' },
       autoExpand: { type: 'boolean', description: 'Auto-expand high-complexity skeleton clusters (default true)' },
       exclude: { type: 'array', items: { type: 'string' }, description: 'Optional glob patterns to exclude from corpus & output (e.g. ["*.md", "*_enhanced.html"])' }
     },
-    required: []
+    required: ['projectPath']
   }
 };
 
@@ -3397,13 +3397,13 @@ const EXPAND_TOOL_DEF = {
   inputSchema: {
     type: 'object',
     properties: {
-      symbols: { type: 'array', items: { type: 'string' }, description: 'Symbol or file names to expand' },
-      projectPath: { type: 'string', description: 'Absolute path to target project directory or single file' },
+      symbols: { type: 'array', items: { type: 'string' }, description: 'Required. Non-empty array of symbol or file names to expand.' },
+      projectPath: { type: 'string', description: 'Required. Absolute path to target project directory or single file. Absent/null projectPath returns a <parameter_error> (does not fall back to server cwd).' },
       subPath: { type: 'string', description: 'Optional sub-directory or single file path sandbox' },
       budget: { type: 'number', description: 'Max token budget for expanded code' },
       exclude: { type: 'array', items: { type: 'string' }, description: 'Optional glob patterns to exclude (e.g. ["*.md", "*_enhanced.html"])' }
     },
-    required: ['symbols']
+    required: ['symbols', 'projectPath']
   }
 };
 
@@ -4095,7 +4095,10 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
 }
 
 function resolveScanRoot(projectPath, subPath) {
-  const rawProject = projectPath ? path.resolve(projectPath) : (process.env.WORKSPACE_ROOT || process.cwd());
+  if (!projectPath || typeof projectPath !== 'string' || !projectPath.trim()) {
+    throw new Error('projectPath is required');
+  }
+  const rawProject = path.resolve(projectPath);
   if (!fs.existsSync(rawProject)) throw new Error(\`projectPath not found: \${rawProject}\`);
   let projStat;
   try {
@@ -4375,6 +4378,36 @@ async function sliceProject(query, projectPath, budget = ${budgetTokens}, autoEx
   }
 }
 
+function formatParameterErrorXml(toolName, missingFields) {
+  const missingList = (missingFields || []).filter(Boolean);
+  const missingStr = missingList.join(',');
+  let hint = '';
+  let exampleCall = '';
+  if (toolName === 'expand_skeleton_cluster') {
+    if (missingList.includes('projectPath') && missingList.includes('symbols')) {
+      hint = 'Missing projectPath and symbols. Pass an absolute path and a non-empty symbol array. Do not retry the identical call; fix parameters first.';
+    } else if (missingList.includes('projectPath')) {
+      hint = 'Missing projectPath. Pass an absolute path to the project directory or file. Do not retry the identical call; fix parameters first.';
+    } else {
+      hint = 'Missing symbols. Pass a non-empty array of symbol or file names. Do not retry the identical call; fix parameters first.';
+    }
+    exampleCall = '{"projectPath": "<absolute path>", "symbols": ["<symbol>"]}';
+  } else {
+    if (missingList.includes('projectPath') && missingList.includes('query')) {
+      hint = 'Missing projectPath and query. Pass an absolute path and keywords (or query="" for a file tree). Do not retry the identical call; fix parameters first.';
+    } else if (missingList.includes('projectPath')) {
+      hint = 'Missing projectPath. Pass an absolute path to the project directory or file. Do not retry the identical call; fix parameters first.';
+    } else {
+      hint = 'Missing query. Pass search keywords, or query="" for a file-tree overview. Do not retry the identical call; fix parameters first.';
+    }
+    exampleCall = '{"projectPath": "<absolute path>", "query": "<keywords or empty string>"}';
+  }
+  const body = '  <hint>' + hint + '</hint>\\n  <example_call>' + exampleCall + '</example_call>';
+  const draft = '<parameter_error tool="' + toolName + '" version="${SCRIPT_VERSION}" missing="' + missingStr + '" used="0">\\n' + body + '\\n</parameter_error>';
+  const usedTk = estimateTokens(draft);
+  return '<parameter_error tool="' + toolName + '" version="${SCRIPT_VERSION}" missing="' + missingStr + '" used="' + usedTk + '">\\n' + body + '\\n</parameter_error>';
+}
+
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', async (line) => {
   if (!line.trim()) return;
@@ -4395,7 +4428,29 @@ rl.on('line', async (line) => {
   if (req.method === 'tools/list') return send({ tools: [TOOL_DEF, EXPAND_TOOL_DEF] });
   if (req.method === 'tools/call' && req.params?.name === 'get_context_slice') {
     try {
-      const { query, projectPath, budget, autoExpand, subPath, exclude } = req.params.arguments || {};
+      const rawArgs = (req.params.arguments && typeof req.params.arguments === 'object' && !Array.isArray(req.params.arguments))
+        ? req.params.arguments
+        : {};
+      const hasOwn = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
+      const isAbsent = (obj, k) => !hasOwn(obj, k) || obj[k] === undefined || obj[k] === null;
+      const projectPathMissing = isAbsent(rawArgs, 'projectPath') || (typeof rawArgs.projectPath === 'string' && !rawArgs.projectPath.trim());
+      const queryMissing = isAbsent(rawArgs, 'query');
+
+      if (projectPathMissing) {
+        const missing = queryMissing ? ['projectPath', 'query'] : ['projectPath'];
+        const text = formatParameterErrorXml('get_context_slice', missing);
+        return send({ isError: true, content: [{ type: 'text', text }] });
+      }
+
+      const { query, projectPath, budget, autoExpand, subPath, exclude } = rawArgs;
+      if (queryMissing) {
+        const targetInfo = resolveScanRoot(projectPath, subPath);
+        if (!targetInfo.isSingleFile) {
+          const text = formatParameterErrorXml('get_context_slice', ['query']);
+          return send({ isError: true, content: [{ type: 'text', text }] });
+        }
+      }
+
       const text = await sliceProject(query, projectPath, budget, autoExpand !== false, subPath, exclude);
       return send({ content: [{ type: 'text', text }] });
     } catch (err) {
@@ -4404,7 +4459,23 @@ rl.on('line', async (line) => {
   }
   if (req.method === 'tools/call' && req.params?.name === 'expand_skeleton_cluster') {
     try {
-      const { symbols, projectPath, budget, subPath, exclude } = req.params.arguments || {};
+      const rawArgs = (req.params.arguments && typeof req.params.arguments === 'object' && !Array.isArray(req.params.arguments))
+        ? req.params.arguments
+        : {};
+      const hasOwn = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
+      const isAbsent = (obj, k) => !hasOwn(obj, k) || obj[k] === undefined || obj[k] === null;
+      const projectPathMissing = isAbsent(rawArgs, 'projectPath') || (typeof rawArgs.projectPath === 'string' && !rawArgs.projectPath.trim());
+      const symbolsMissing = isAbsent(rawArgs, 'symbols') || !Array.isArray(rawArgs.symbols) || rawArgs.symbols.filter((s) => String(s || '').trim()).length === 0;
+
+      if (projectPathMissing || symbolsMissing) {
+        const missing = [];
+        if (projectPathMissing) missing.push('projectPath');
+        if (symbolsMissing) missing.push('symbols');
+        const text = formatParameterErrorXml('expand_skeleton_cluster', missing);
+        return send({ isError: true, content: [{ type: 'text', text }] });
+      }
+
+      const { symbols, projectPath, budget, subPath, exclude } = rawArgs;
       const text = await expandSkeletonCluster(symbols, projectPath, budget, subPath, exclude);
       return send({ content: [{ type: 'text', text }] });
     } catch (err) {

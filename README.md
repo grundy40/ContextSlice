@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.4.5`)
+# ContextSlice Studio (`v0.4.6`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -213,6 +213,11 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 
 ### 8. Changelog
 
+#### `v0.4.6` (2026-11-29)
+- **Strict MCP Parameter Validation (`<parameter_error>`)**: Added pre-execution argument validation to `get_context_slice` and `expand_skeleton_cluster` in `ctxslice-mcp`, returning compact `<parameter_error tool="..." version="0.4.6" missing="..." used="...">` XML (`<= 200` tokens, `isError: true`) with `<hint>` and placeholder-only `<example_call>` instructions instead of wasting tokens on silent fallbacks.
+- **Required `projectPath` (Breaking Change for Implicit `cwd` Callers)**: Removed the silent `process.cwd()` fallback when `projectPath` is omitted, `null`, or blank in MCP tool calls and marked `'projectPath'` as `required` in both tool schemas (`['projectPath']` for `get_context_slice`, `['symbols', 'projectPath']` for `expand_skeleton_cluster`). Callers that previously relied on the MCP server's working directory must now pass `projectPath` explicitly.
+- **Directory vs. Single-File `query` Validation**: Distinguishes omitted/`null` `query` from an explicit empty string `query=""` via own-property check. Calling `get_context_slice` on a directory with `query` omitted or `null` now returns `<parameter_error ... missing="query">`, while explicit `query=""` on a directory continues returning `mode="file_tree_empty_query"` and single-file targets (`projectPath` or `subPath` pointing to a file) continue returning `mode="single-file-slice"` even when `query` is omitted or `null`.
+
 #### `v0.4.5` (2026-11-29)
 - **Parser-Attributed Definition Strength (`def_strength="parsed" | "fenced"`)**: Separates symbols extracted by real code parsers (`def_strength="parsed"` via Tree-sitter WASM, language code parsers, and HTML inline `<script>` slicing) from symbols extracted out of documentation fenced code blocks (`def_strength="fenced"` via Markdown ```` ``` ````/`~~~` fences and HTML `<pre><code>` blocks), eliminating false definition ties without blacklisting file extensions.
 - **Shadowed-Doc Demotion & Solo-Doc Preservation**: When a queried symbol has at least one `parsed` definition in the repository, `fenced` doc definitions receive no definition boost (`0.9`/`0.405` mention damping) and are demoted to `<stub path="..." symbol="..." lines="..." def_strength="fenced" note="weak definition (fenced code in doc)"/>` inside `expand_skeleton_cluster` (excluded from `expanded` count). When a symbol exists *only* in `fenced` documentation blocks, it remains fully searchable, ranked (`1.5x`), and expandable (`expanded="1"`).
@@ -314,7 +319,7 @@ Released under the [MIT License](./LICENSE).
 > **專為 AI 程式開發打造之精準結構化切片與 1-Tool MCP 大腦外掛**  
 > 在 AI Agent 讀取大型專案前，ContextSlice 透過本地**結構解析（Structural Parsing）**建立依賴呼叫圖——空查詢或未命中時回傳精準防呆的**雙狀態目錄樹**，命中時僅輸出**目標完整程式碼與 1/2-Hop 關聯外框**，剩餘預算直接留白省錢、絕不硬塞無關檔案。
 
-🌐 **Language / 語言**: [English](#contextslice-studio-v045) · **繁體中文**
+🌐 **Language / 語言**: [English](#contextslice-studio-v046) · **繁體中文**
 
 ---
 
@@ -515,6 +520,11 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.4.6`（2026-11-29）
+- **嚴格 MCP 參數驗證與精簡 `<parameter_error>` 回傳**：於 `ctxslice-mcp` 的 `get_context_slice` 與 `expand_skeleton_cluster` 執行前加入參數檢核，缺漏關鍵參數時立即回傳精簡 `<parameter_error tool="..." version="0.4.6" missing="..." used="...">`（`<= 200` Tokens、`isError: true`），內含英文 `<hint>` 與僅含佔位符的 `<example_call>` 修正指引，避免靜默降級白燒大量無效輸出。
+- **強制必填 `projectPath`（移除靜默 `cwd` 退路之不相容變更）**：移除 MCP 工具在未傳入、`null` 或空白 `projectPath` 時靜默退回 `process.cwd()` 的舊行為，並於兩支工具的 `inputSchema.required` 明確將 `projectPath` 列為必填（`['projectPath']` 與 `['symbols', 'projectPath']`）。過去依賴 MCP Server 工作目錄的呼叫端必須明確傳入 `projectPath`。
+- **區分目錄與單檔的 `query` 缺漏檢查**：透過自有屬性檢查區分「未提供/`null`」與「明確傳入 `query=""`」。針對**資料夾**漏傳 `query`（或 `query: null`）會回傳 `<parameter_error ... missing="query">`，明確傳入 `query=""` 則維持回傳 `mode="file_tree_empty_query"`；針對**單一檔案**（經由 `projectPath` 或 `subPath` 指定），無論 `query` 缺漏、`null` 或 `""` 皆向後相容回傳 `mode="single-file-slice"`。
 
 #### `v0.4.5`（2026-11-29）
 - **解析來源定義強度標記（`def_strength="parsed" | "fenced"`）**：於建構符號表時依解析器來源區分定義強度——真實程式碼解析器（Tree-sitter WASM、多語言結構解析器與 HTML 內嵌 `<script>`）提取的符號標記為 `def_strength="parsed"`；從 Markdown 圍欄程式碼區塊（```` ``` ```` / `~~~`）或 HTML `<pre><code>` 文件範例提取的符號標記為 `def_strength="fenced"`，在不硬排除副檔名的前提下徹底解決文件假定義問題。
