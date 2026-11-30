@@ -752,6 +752,13 @@ function isPureDataOrLockFile(filePath) {
   const norm = String(filePath || '').replace(/\\/g, '/');
   return PURE_DATA_EXT_RE.test(norm) || LOCKFILE_NAME_RE.test(norm);
 }
+export function isLargeDataFile(filePath, sizeBytes) {
+  const norm = String(filePath || '').toLowerCase();
+  if (sizeBytes > 200 * 1024) return true;
+  if (/\.(po|pot|mo|po\.[a-z]{2})$/i.test(norm)) return true;
+  return false;
+}
+
 function doesQueryNameDataFile(query, filePath) {
   const q = String(query || '').trim().toLowerCase();
   if (!q || !isPureDataOrLockFile(filePath)) return false;
@@ -971,6 +978,28 @@ function isResourceOrCatalogFile(filePath) {
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
   return rawTokens.some((tok) => RESOURCE_FILE_TOKENS.has(tok));
+}
+
+/**
+ * Lightweight file scoring for two-stage ranking.
+ * Higher score = higher priority for AST parsing.
+ */
+function scoreFilesByLightText(files, queryTokens) {
+  if (!files || files.length === 0 || !queryTokens || queryTokens.length === 0) {
+    return files.map((f) => ({ rec: f, score: 0 }));
+  }
+  const scored = files.map((rec) => {
+    let score = 0;
+    const pathLower = String(rec.relPath || '').toLowerCase();
+    const contentLower = String(rec.content || '').toLowerCase();
+    for (const tok of queryTokens) {
+      if (pathLower.includes(tok)) score += 3;
+      if (contentLower.includes(tok)) score += 1;
+    }
+    return { rec, score };
+  });
+  scored.sort((a, b) => b.score - a.score || a.rec.relPath.localeCompare(b.rec.relPath));
+  return scored;
 }
 
 function prefilterRecordsByQuery(records, rawQuery) {
@@ -4424,12 +4453,13 @@ const TOOL_DEF = {
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Task or symbol keywords (Universal Unicode across CJK/Kana/Hangul/Thai + all space-delimited scripts). MANDATORY FOR AI AGENT CALLERS: When the user prompt is in any non-English language (Traditional/Simplified Chinese, Japanese, Korean, Russian, Spanish, French, German, Vietnamese, etc.), you MUST automatically expand the query by appending the corresponding English code identifiers, technical keywords, and candidate symbol names alongside the original native terms (e.g. "使用者登入 令牌驗證 auth login verifyToken session" or "авторизация пользователя user auth login token"). This ensures simultaneous matching against localized comments/docstrings and English code identifiers. Absent/null query on a directory returns a <parameter_error>; pass "" explicitly for a repository file-tree overview, or omit/pass "" when targeting a single file for a direct single-file slice (or outline-first map when oversized).' },
+      query: { type: 'string', description: 'Task or symbol keywords (Universal Unicode across CJK/Kana/Hangul/Thai + all space-delimited scripts). MANDATORY FOR AI AGENT CALLERS: When the user prompt is in any non-English language (Traditional/Simplified Chinese, Japanese, Korean, Russian, Spanish, French, German, Vietnamese, etc.), you MUST automatically expand the query by appending the corresponding English code identifiers, technical keywords, and candidate symbol names alongside the original native terms (e.g. "使用者登入 令牌驗證 auth login verifyToken session" or "авторизация пользователя user auth login token"). This ensures simultaneous matching against localized comments/docstrings and English code identifiers. When omitted or empty ("") on a directory, returns a file-tree overview; when empty on a single file, returns an outline-first symbol map. Pass explicit terms for focused code retrieval.', default: '' },
       projectPath: { type: 'string', description: 'Required. Absolute path to target project directory or single file. Absent/null projectPath returns a <parameter_error> (does not fall back to server cwd).' },
       subPath: { type: 'string', description: 'Optional sub-directory or single file path relative to projectPath (e.g. src/auth or index.html)' },
       budget: { type: 'number', description: 'Max token budget (default ${budgetTokens}, capped by ${maxInlineChars} inline chars)' },
       autoExpand: { type: 'boolean', description: 'Auto-expand high-complexity skeleton clusters (default true)' },
-      exclude: { type: 'array', items: { type: 'string' }, description: 'Optional glob patterns to exclude from corpus & output (e.g. ["*.md", "*_enhanced.html"])' }
+      exclude: { type: 'array', items: { type: 'string' }, description: 'Optional glob patterns to exclude from corpus & output (e.g. ["*.md", "*_enhanced.html"])' },
+      timeout: { type: 'number', description: 'Timeout in milliseconds (default 25000) to prevent Agent host 30s timeout. Pass 0 for unlimited.', default: 25000 }
     },
     required: ['projectPath']
   }
@@ -4942,14 +4972,19 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
 
   const rawQuery = String(queryOptions?.query || '').trim();
   const isSingleFile = Boolean(queryOptions?.isSingleFile);
-  let targetRecords = scannedRecords;
+  // Two-stage sorting: score files by lightweight text features
+  const astParseLimit = 15;
+  const queryTokensForRanking = expandQueryTerms(rawQuery);
+  let rankedScoredRecords = [];
+  let neighborRecords = [];
   const knownRelSet = new Set(scannedRecords.map((r) => r.relPath));
   const recByRel = new Map(scannedRecords.map((r) => [r.relPath, r]));
   const requestParsedRels = new Set();
+  let astParseCount = 0;
 
+  // Stage 1: Prefilter by query + collect neighbors
   if (rawQuery && !isSingleFile && scannedRecords.length > 1) {
     const { candidates } = prefilterRecordsByQuery(scannedRecords, rawQuery);
-    const neighborRecords = [];
     const candRelSet = new Set(candidates.map((c) => c.relPath));
     for (const c of candidates) {
       for (const nbRel of resolveDirectNeighborRelPaths(c.relPath, c.content, knownRelSet)) {
@@ -4960,12 +4995,27 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
         }
       }
     }
-    targetRecords = [...candidates, ...neighborRecords];
+    // Stage 2: Lightweight scoring for ranking (no AST)
+    rankedScoredRecords = [];
+    for (const rec of candidates) rankedScoredRecords.push({ rec, score: 0 });
+    for (const rec of neighborRecords) rankedScoredRecords.push({ rec, score: 0 });
+    // Sort by scoring: query hit in path > filename > content
+    rankedScoredRecords.sort((a, b) => {
+      const aPath = a.rec.relPath.toLowerCase(), bPath = b.rec.relPath.toLowerCase();
+      const aContent = a.rec.content?.toLowerCase() || '', bContent = b.rec.content?.toLowerCase() || '';
+      const aHasQuery = queryTokensForRanking.some(t => aPath.includes(t) || aContent.includes(t)) ? 1 : 0;
+      const bHasQuery = queryTokensForRanking.some(t => bPath.includes(t) || bContent.includes(t)) ? 1 : 0;
+      return bHasQuery - aHasQuery || aPath.localeCompare(bPath);
+    });
+  } else {
+    rankedScoredRecords = scoreFilesByLightText(scannedRecords, queryTokensForRanking);
   }
 
-  for (const rec of targetRecords) {
+  for (const { rec, score } of rankedScoredRecords) {
     if (requestParsedRels.has(rec.relPath)) continue;
     requestParsedRels.add(rec.relPath);
+    // Determine if this file should use AST parsing (only top 15 after scoring)
+    const shouldUseAst = astParseCount < astParseLimit;
     const f = rec.filePath;
     const rel = rec.relPath;
     const mtime = rec.mtime;
@@ -4987,11 +5037,12 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
       fileHeader = skipHdrFtr ? null : extractFileHeader(raw);
       fileFooter = skipHdrFtr ? null : extractFileFooter(raw);
       const ext = path.extname(f);
-      const tsBlocks = skipHdrFtr ? null : await extractBlocksWithTreeSitter(raw, ext, rel);
+      const tsBlocks = skipHdrFtr ? null : (shouldUseAst ? await extractBlocksWithTreeSitter(raw, ext, rel) : extractBlocks(raw, ext, rel));
       if (tsBlocks && tsBlocks.length > 0) {
         const extraConsts = extractTopLevelConstants(raw, ext, tsBlocks).map((c) => ({ ...c, defStrength: 'parsed' }));
         items = extraConsts.length > 0 ? [...tsBlocks, ...extraConsts].sort((a, b) => a.startLine - b.startLine) : tsBlocks;
         parserMode = 'tree-sitter-wasm';
+        astParseCount++;
       } else {
         items = extractBlocks(raw, ext, rel);
         parserMode = PLAIN_TEXT_CONFIG_EXT_RE.test(rel)
@@ -5379,7 +5430,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
   }
 }
 
-async function sliceProject(query, projectPath, budget = DEFAULT_MCP_BUDGET, autoExpand = true, subPath, exclude) {
+async function sliceProject(query, projectPath, budget = DEFAULT_MCP_BUDGET, autoExpand = true, subPath, exclude, timeout = 25000) {
   try {
     const effectiveBudget = (typeof budget === 'number' && Number.isFinite(budget) && budget > 0) ? budget : DEFAULT_MCP_BUDGET;
     const { root, scanRoot, isSingleFile } = resolveScanRoot(projectPath, subPath);

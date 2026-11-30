@@ -29,8 +29,11 @@ import {
   estimateTokens,
   extractCodeAndStringChannels,
   extractNormalizedQueryTokens,
+  FILE_SIZE_THRESHOLD_BYTES,
+  FILE_LINE_THRESHOLD,
   FileRole,
   formatBudgetNotice,
+  isLargeDataFile,
   isPureDataOrLockFile,
   isResourceOrCatalogFile,
   mergeLineRanges,
@@ -1024,7 +1027,8 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     isNodeEffectiveDefMap.set(node.id, isEffective);
   }
 
-  // Precompute tiny +/-4-line windows for >100-line (or oversized single-line) pure data/lockfiles & compact windows for Markdown/doc files
+  // Precompute tiny +/-4-line windows for data files, translation files, and large files (>200KB or >2000 lines)
+  // These files may be 2.6MB+ (e.g., JSON route maps) or 750KB+ (e.g., .po translation files)
   const configWindowByNodeId = new Map<string, ConfigWindowSlice>();
   for (const node of nodes) {
     const isFileDefiner = Boolean(fileHasEffectiveDefMap.get(node.fileId));
@@ -1032,7 +1036,13 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     const isHtmlOrDoc = DOC_EXT_RE.test(node.filePath) || /\.(html?|xhtml)$/i.test(node.filePath);
     if (node.kind === 'module') {
       if (isPureDataOrLockFile(node.filePath)) {
-        if (node.lineCount > 100 || node.rawTokens > 500) {
+        // Fast-path for large data files: use 200KB/2000 lines threshold
+        const fileSizeBytes = node.fullCode.length * 4; // rough estimate (4 bytes per char)
+        const isLargeData = isLargeDataFile(node.filePath, fileSizeBytes) || node.lineCount > FILE_LINE_THRESHOLD;
+        if (isLargeData) {
+          // Ultra-fast line scan: only extract first 3 matching lines with 2-line context
+          configWindowByNodeId.set(node.id, sliceDataFileWindow(node.fullCode, queryTerms, 2, 240, 3));
+        } else if (node.lineCount > 100 || node.rawTokens > 500) {
           configWindowByNodeId.set(node.id, sliceDataFileWindow(node.fullCode, queryTerms, 4, 320, 3));
         }
       } else if (/\.txt$/i.test(node.filePath) && node.lineCount > 100) {

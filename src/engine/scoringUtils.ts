@@ -49,6 +49,22 @@ export const DOC_FILE_PATH_RE =
 export const TEST_FILE_PATH_RE =
   /(^|\/)(tests?|__tests__|spec|specs|testing|fixtures?|benchmarks?|examples?|samples?)\/|(\.|_)(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.[^/]+$/i;
 
+// ============== File Size Thresholds ==============
+export const FILE_SIZE_THRESHOLD_BYTES = 200 * 1024; // 200 KB
+export const FILE_LINE_THRESHOLD = 2000;
+
+// Translation file extensions that should be fast-path processed when large
+export const TRANSLATION_EXT_RE = /\.(po|pot|mo|po\.[a-z]{2})$/i;
+
+export function isLargeDataFile(filePath: string, sizeBytes: number): boolean {
+  const norm = filePath.toLowerCase();
+  // Check for large JSON, CSV, YAML, PO files, etc.
+  if (sizeBytes > FILE_SIZE_THRESHOLD_BYTES) return true;
+  // Also trigger for files with translation extensions regardless of size
+  if (TRANSLATION_EXT_RE.test(norm)) return true;
+  return false;
+}
+
 export function isPureDataOrLockFile(filePath: string): boolean {
   const norm = String(filePath || '').replace(/\\/g, '/');
   if (!norm) return false;
