@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.5.0`)
+# ContextSlice Studio (`v0.5.1`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -55,6 +55,9 @@ Designed primarily as a **zero-dependency 1-Tool MCP brain plugin (`ctxslice-mcp
   - *Unsegmented writing systems* (CJK Hanzi/Kanji, Japanese Hiragana/Katakana, Korean Hangul, and Thai `\u0e00-\u0e7f`) generate dynamic overlapping sliding 2-grams for continuous character matching.
 - **Mandatory Multilingual Auto-Expansion in MCP Tool Schema (`v0.5.0`)**: Embedded explicit mandatory guidance into `get_context_slice`'s MCP parameter description (`inputSchema.properties.query.description`), instructing calling AI agents that when user prompts are in any non-English language, the agent MUST automatically expand the query by appending corresponding English code identifiers, technical keywords, and candidate symbol names along with native terms.
 - **Enhanced Docstring & Comment Extraction (`v0.5.0`)**: Relaxed `extractLeadingDoc` spacing tolerance (allowing up to 1 blank line between comments and code) and captured Python class/function body docstrings (`"""..."""` and `'''...'''`), as well as Ruby (`#`) and SQL (`--`) comments into `docComment` for semantic search.
+- **BM25 TF Saturation, Structural Rank Boost & Conditional Resource Down-Weighting (`v0.5.1`)**: Applies a BM25-style diminishing TF cap (`<= 3` linear, `4+` saturated strictly `< 5.0`) so constant tables, i18n dictionaries, and asset catalogs cannot flood `<focal>`, boosts AST symbol declarations and filenames (`5x–8x`) over body identifiers and demoted string literals, and applies a `0.4x` penalty to `asset`/`catalog`/`icon`/`locale`/`i18n`/`fixture`/`mock` files *only* when the `query` itself omits those resource keywords.
+- **Two-Stage Plaintext Prefilter & Lazy AST Parsing (`v0.5.1`)**: When `query` is non-empty (outside single-file outline mode), extracts camelCase/snake_case normalized query tokens for an instant case-insensitive plaintext prefilter before Tree-sitter/AST parsing, automatically falls back to a full fuzzy scan on 0 prefilter hits, and lazily parses only candidate files plus 1-hop imported/included neighbors in memory.
+- **Expanded Ignore Directories & TS/JS Dotted Method Expansion (`v0.5.1`)**: Ignores `deps`, `third_party`, `vendor`, `target`, `build`, `cmake-build-debug`, and `cmake-build-release` by default across Web UI, CLI, and MCP, and supports bidirectional `ClassName.method` ↔ `method` matching in `expand_skeleton_cluster` for TypeScript/JavaScript classes and arrow-field methods.
 - **Web UI Pure Empty State & Smart Topic Chips**: Zero built-in fake sample projects; starts with a clean 1-step local import/paste card and scans imported file paths and symbol roots to generate 4–6 clickable bilingual topic chips.
 
 ---
@@ -93,6 +96,7 @@ Manual development & build commands:
 ```bash
 npm run dev        # Start local dev server (http://localhost:3000)
 npm run lint       # Run TypeScript type check
+npm test           # Run unit tests (ranking saturation, prefilter, ignore list & dotted expansion)
 npm run build      # Build production web bundle to dist/
 npm run build:cli  # Bundle src/engine/scriptGenerators.ts into packages/cli/bin/
 ```
@@ -145,7 +149,8 @@ Open the **`Copy & Paste`** tab, choose a prompt template (`Code Only` / `Bug Fi
 │   ├── deploy-pages.yml                 # Automated GitHub Pages Live Demo deploy on main
 │   └── publish-npm.yml                  # Automated npm publish on v* Git tags
 ├── scripts/
-│   └── build-cli.mjs                    # Builds packages/cli/bin/* & syncs CLI package version
+│   ├── build-cli.mjs                    # Builds packages/cli/bin/* & syncs CLI package version
+│   └── test-v051.ts                     # Regression & unit test suite (node:test via tsx)
 ├── packages/cli/                        # Zero-dependency @grundy40/contextslice npm package
 │   ├── package.json                     # bin mappings (contextslice, ctxslice, ctxslice-mcp)
 │   ├── README.md                        # Pure-English npm package documentation
@@ -156,12 +161,13 @@ Open the **`Copy & Paste`** tab, choose a prompt template (`Code Only` / `Bug Fi
     ├── version.ts                       # Reads APP_VERSION directly from root package.json
     ├── types/context.ts                 # TypeScript types for symbols, assembly, MCP & benchmarks
     ├── engine/
-    │   ├── astParser.ts                 # Multi-language structural parser & call graph builder
-    │   ├── contextAssembler.ts          # Dual-state File Tree, TF-IDF, windowing & XML builder
-    │   ├── cjkTokenizer.ts              # CJK 2-gram tokenizer & 50+ bilingual synonym pairs
+    │   ├── astParser.ts                 # Multi-language structural parser, 2-stage prefilter & call graph
+    │   ├── contextAssembler.ts          # Dual-state File Tree, BM25/TF-IDF ranking, windowing & XML
+    │   ├── scoringUtils.ts              # Shared TF saturation, code/string channels & resource filters
+    │   ├── cjkTokenizer.ts              # CJK 2-gram tokenizer & Unicode script boundary segmentation
     │   ├── semanticSearch.ts            # Semantic search, safe stopwords & score propagation
     │   ├── skeletonExpansion.ts         # Complexity cluster detector & expand_skeleton_cluster
-    │   ├── localImporter.ts             # Local folder scanner & secret/lockfile skip filters
+    │   ├── localImporter.ts             # Local folder scanner & ignore/lockfile/secret skip filters
     │   ├── pdfManualExporter.ts         # Offline A4 technical brief PDF generator (jsPDF)
     │   ├── treeSitterBundle.ts          # Base64-embedded web-tree-sitter runtime & core WASM
     │   └── scriptGenerators.ts          # Generators for CLI, Zero-MCP & 1-Tool MCP scripts
@@ -216,6 +222,18 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.5.1` (2026-11-30)
+- **Ranking Precision — BM25 TF Saturation, Structural Rank Boost & Conditional Resource Down-Weighting**:
+  - Added BM25-style TF saturation (`computeSaturatedTf`: linear for occurrences `1–3`, sharply decayed for `4+`, asymptotically capped `< 5.0`) across Web UI, CLI, and MCP so large constant tables, i18n dictionaries, and asset catalogs cannot outrank business logic by repeating strings.
+  - Boosted AST symbol declaration names (`+64` exact / `+42` split word / `+26` substring) and filenames (`+40` stem / `+26` basename) `5x–8x` above general code identifiers, while parsing source into separate code vs. string literal channels (`extractCodeAndStringChannels`) so string literals are significantly demoted.
+  - Applied a `0.4x` down-weight to resource/catalog/i18n/mock/fixture files *only* when the query itself omits explicit resource keywords (`asset`, `catalog`, `icon`, `locale`, `i18n`, `fixture`, `mock`, `translation`).
+- **Two-Stage Plaintext Prefilter & Lazy AST Parsing (`Zero Disk Cache`)**:
+  - When `query` is non-empty (and not in single-file outline mode), normalizes camelCase/snake_case query tokens before lowercasing and performs a fast Stage-1 case-insensitive plaintext scan over relative paths and raw contents before invoking Tree-sitter/AST parsing.
+  - Includes a zero-hit guardrail that automatically falls back to full fuzzy scanning whenever Stage-1 yields `0` candidates, and lazily parses 1-hop imported/included neighbors on demand (cached purely in per-request/in-memory maps).
+- **Default Ignore Expansion & TS/JS Dotted Method Expansion Fixes**:
+  - Added `deps`, `third_party`, `vendor`, `target`, `build`, `cmake-build-debug`, and `cmake-build-release` to default ignore lists across `localImporter.ts`, CLI, and MCP to keep C/C++/Rust third-party trees out of scans.
+  - Updated TS/JS regex and Tree-sitter parsers to emit `ClassName.method` symbol names and enabled bidirectional `ClassName.method` ↔ `method` matching in `expand_skeleton_cluster` without false-matching sibling classes (added regression suite `scripts/test-v051.ts`).
 
 #### `v0.5.0` (2026-11-29)
 - **Universal Unicode Script Boundary Tokenization & Global Multilingual Search**:
@@ -304,12 +322,12 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ### 9. Benchmark, Sweet Spot, Budget Guide & Known Limitations
 
 #### The Sweet Spot (Where ContextSlice Excels)
-ContextSlice (`v0.5.0`) is purposefully built for workflows where full-repo dumps are too expensive, yet heavy pre-indexed servers are overkill:
+ContextSlice (`v0.5.1`) is purposefully built for workflows where full-repo dumps are too expensive, yet heavy pre-indexed servers are overkill:
 - **Small-to-Medium Repositories (`10 KLOC – 50 KLOC`)**: Large enough that full-repo packagers (like `repomix`) blow past 100K+ tokens, yet small enough that spinning up a persistent indexing daemon or vector database is unnecessary. ContextSlice runs with zero dependencies out of the box and typically saves **70%–90% tokens**.
 - **Large Monolithic / "God" Files (`1,000 – 15,000+ lines`)**: With the **Outline-First strategy** and **38KB inline transport guard**, querying a massive single file with an empty `query` delivers a complete 1-line `<skeleton>` symbol map and structured `Coverage` summary without tripping MCP host temp-file truncation—letting the agent inspect exact symbols via `expand_skeleton_cluster` on demand.
 - **Cost-Sensitive & Local-First Workflows**: Zero configuration, no background daemon, and no external API keys required.
 
-#### Budget Guide (Aligned with `v0.5.0`)
+#### Budget Guide (Aligned with `v0.5.1`)
 
 | Scenario / Mode | Recommended `budget` | Key Behavior & Transport Guard |
 | :--- | :---: | :--- |
@@ -333,7 +351,7 @@ Evaluated on cross-file call-graph tracing and code-patching tasks across three 
 | **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
 | **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
 
-> **Note**: In `v0.5.0` (and `v0.4.8+`), `ctxslice-mcp` intentionally defaults to `8,000` tokens + `38,000` max inline chars so single-turn MCP responses never spill to temp files; agents can follow up with targeted `query` or `expand_skeleton_cluster` calls when multi-hop context is needed.
+> **Note**: In `v0.5.1` (and `v0.4.8+`), `ctxslice-mcp` intentionally defaults to `8,000` tokens + `38,000` max inline chars so single-turn MCP responses never spill to temp files; agents can follow up with targeted `query` or `expand_skeleton_cluster` calls when multi-hop context is needed.
 
 ---
 
@@ -358,7 +376,7 @@ Released under the [MIT License](./LICENSE).
 > **專為 AI 程式開發打造之精準結構化切片與 1-Tool MCP 大腦外掛**  
 > 在 AI Agent 讀取大型專案前，ContextSlice 透過本地**結構解析（Structural Parsing）**建立依賴呼叫圖——空查詢或未命中時回傳精準防呆的**雙狀態目錄樹**，命中時僅輸出**目標完整程式碼與 1/2-Hop 關聯外框**，剩餘預算直接留白省錢、絕不硬塞無關檔案。
 
-🌐 **Language / 語言**: [English](#contextslice-studio-v048) · **繁體中文**
+🌐 **Language / 語言**: [English](#contextslice-studio-v051) · **繁體中文**
 
 ---
 
@@ -403,6 +421,9 @@ Released under the [MIT License](./LICENSE).
   - *無空白分隔的書寫系統（中日韓 CJK ＋ 泰文 `\u0e00-\u0e7f`）*：自動進行動態邊界切分與長度 $\ge 2$ 的重疊滑動 2-gram 索引。
 - **MCP Tool Schema 強制跨語系自動擴展（`v0.5.0`）**：直接在 `get_context_slice` 的 Tool Schema（`inputSchema.properties.query.description`）寫死強制指引（`MANDATORY FOR AI AGENT CALLERS`），要求呼叫端 AI Agent 在收到非英語提問時，必須自動在 `query` 補齊對應的英文程式碼識別字與技術術語（例如 `"使用者登入 令牌驗證 auth login verifyToken session"` 或 `"авторизация auth token"`），達成註解與程式碼符號同步命中。
 - **Docstring 與註解提取強化（`v0.5.0`）**：放寬 `extractLeadingDoc` 空行容忍度（最多隔 1 個空行），並補齊 Python 函式／類別體內首行 Docstring（`"""..."""` 與 `'''...'''`）及 Ruby（`#`）／SQL（`--`）註解至 `docComment`，大幅強化語意檢索效果。
+- **BM25 詞頻飽和、結構位階強加權與條件式資源檔降權（`v0.5.1`）**：導入 BM25 風格詞頻飽和上限（前 3 次線性計分，第 4 次起急遽衰減且總等效上限嚴格 `< 5.0`），杜絕常數表、i18n 字典與圖片資源清單灌水霸榜；將 AST 符號宣告名稱與檔名提升至 `5x–8x` 權重，並拆分程式碼識別字與字串字面值通道（顯著壓低字串常數權重）；僅在 `query` 本身未明確包含 `asset`、`catalog`、`icon`、`i18n`、`locale`、`fixture`、`mock` 時才對資源檔套用 `0.4x` 降權。
+- **兩階段純文字預過濾與按需惰性 AST 解析（`v0.5.1`）**：在非單檔 Outline 且有 `query` 時，先保留駝峰／蛇形拆詞提取標準化詞根，進行極速大小寫不敏感純文字剪枝後才啟動 Tree-sitter／AST 解析；若第 1 階段 0 命中則自動退回全量模糊掃描，並按需為 1-Hop 直接依賴鄰居檔執行 AST 解析（全程純記憶體無磁碟快取）。
+- **擴充預設忽略清單與 TS/JS Dotted 方法展開修復（`v0.5.1`）**：網頁版、CLI 與 MCP 同步新增忽略 `deps`、`third_party`、`vendor`、`target`、`build`、`cmake-build-debug`、`cmake-build-release` 目錄，避開大型 C/C++/Rust 第三方原始碼；並於 `expand_skeleton_cluster` 支援 TS/JS 類別與箭頭欄位方法的 `ClassName.method` ↔ 裸名 `method` 雙向精準比對展開。
 - **網頁版純淨空狀態與動態智慧熱點標籤**：不內建任何假範例專案；初始僅顯示極簡清晰的「匯入本機資料夾 / 選擇檔案 / 貼上程式碼」一步行動卡片，匯入真實專案後自動掃描檔名與高頻業務詞根，於搜尋列下方產生 4～6 個雙語可點擊標籤。
 
 ---
@@ -441,6 +462,7 @@ node start.mjs
 ```bash
 npm run dev        # 啟動本機開發伺服器 (http://localhost:3000)
 npm run lint       # 執行 TypeScript 型別與語法檢查
+npm test           # 執行單元測試（詞頻飽和、預過濾退回、忽略目錄與 dotted 展開）
 npm run build      # 建置網頁版正式輸出至 dist/
 npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ```
@@ -493,7 +515,8 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 │   ├── deploy-pages.yml                 # 推送 main 自動部署 GitHub Pages 線上版
 │   └── publish-npm.yml                  # 推送 v* 標籤自動同步版號並發布 npm
 ├── scripts/
-│   └── build-cli.mjs                    # 建置獨立 CLI/MCP 並自動同步 CLI 版號
+│   ├── build-cli.mjs                    # 建置獨立 CLI/MCP 並自動同步 CLI 版號
+│   └── test-v051.ts                     # v0.5.1 回歸與單元測試套件（tsx --test）
 ├── packages/cli/                        # 零依賴 @grundy40/contextslice npm 套件
 │   ├── package.json                     # bin 映射設定 (contextslice, ctxslice, ctxslice-mcp)
 │   ├── README.md                        # 純英文 npm 套件頁面說明
@@ -504,12 +527,13 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
     ├── version.ts                       # 直接讀取根目錄 package.json 的單一版號常數
     ├── types/context.ts                 # 符號、切片組裝、MCP 與基準測試型別定義
     ├── engine/
-    │   ├── astParser.ts                 # 多語言結構解析與依賴圖建構
-    │   ├── contextAssembler.ts          # 雙狀態目錄樹、TF-IDF、局部視窗與 XML 組裝
-    │   ├── cjkTokenizer.ts              # CJK 2-gram 分詞與 50+ 組雙語同義詞映射
+    │   ├── astParser.ts                 # 多語言結構解析、兩階段預過濾與依賴圖建構
+    │   ├── contextAssembler.ts          # 雙狀態目錄樹、BM25/TF-IDF 排序與 XML 組裝
+    │   ├── scoringUtils.ts              # 共用詞頻飽和、程式/字串分流與資源檔判別工具
+    │   ├── cjkTokenizer.ts              # CJK 2-gram 分詞與動態 Unicode 腳本邊界切分
     │   ├── semanticSearch.ts            # 語意模糊搜尋、安全停用詞過濾與分數傳遞
     │   ├── skeletonExpansion.ts         # 高複雜度叢集偵測與自動補齊執行器
-    │   ├── localImporter.ts             # 本機檔案掃描與 lockfile / 機密檔過濾
+    │   ├── localImporter.ts             # 本機檔案掃描與忽略目錄 / lockfile / 機密檔過濾
     │   ├── pdfManualExporter.ts         # 離線 A4 技術摘要 PDF 匯出引擎 (jsPDF)
     │   ├── treeSitterBundle.ts          # Base64 內嵌 web-tree-sitter 執行期與 WASM
     │   └── scriptGenerators.ts          # CLI / 免裝工具 / 1-Tool MCP 單檔腳本產生器
@@ -563,6 +587,18 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.5.1`（2026-11-30）
+- **排序精準度優先：詞頻飽和（BM25 風格）＋ 結構位階強加權 ＋ 條件式資源檔降權**：
+  - 於網頁版、CLI 與 MCP 同步導入詞頻飽和上限（`computeSaturatedTf`：前 3 次線性計分，第 4 次起急遽衰減且等效分數嚴格低於 `5.0`），杜絕常數表、i18n 字典與靜態資源清單靠重複字串灌水搶佔 `<focal>` 首位。
+  - 提升 AST 符號宣告名稱（精確命中 `+64`／拆詞 `+42`／子字串 `+26`）與檔名（`+40`／`+26`）權重至內文／字串常數的 `5x–8x`，並透過單趟通道分離（`extractCodeAndStringChannels`）顯著壓低字串字面值分數。
+  - 僅在 `query` 本身未明確包含 `asset`、`catalog`、`icon`、`locale`、`i18n`、`fixture`、`mock`、`translation` 等字詞時，才對資源／目錄／假資料檔套用 `0.4x` 降權，確保平時業務邏輯優先、刻意查詢資源檔仍可命中。
+- **有 Query 時的兩階段純文字預過濾與按需 AST 解析（零磁碟快取）**：
+  - 在非單檔 Outline 且傳入非空 `query` 時，先保留駝峰／蛇形邊界拆解標準化詞根，於啟動 Tree-sitter／AST 解析前先用純文字大小寫不敏感掃描路徑與內文進行極速剪枝。
+  - 內建零命中保底護欄（第 1 階段 0 命中時自動退回全量模糊掃描），並對通過預過濾之候選檔及 1-Hop 直接引用鄰居檔按需執行 AST 解析（快取於純記憶體 Map）。
+- **擴充預設忽略目錄與 TS/JS Class 方法 Dotted 展開相容**：
+  - 於 `localImporter.ts`、CLI 與 MCP 預設忽略清單補上 `deps`、`third_party`、`vendor`、`target`、`build`、`cmake-build-debug`、`cmake-build-release`，避免掃入大型 C/C++/Rust 第三方原始碼。
+  - 修正 TS/JS 類別方法與箭頭欄位函式統一輸出 `ClassName.method` 命名，並於 `expand_skeleton_cluster` 支援 `ClassName.method` 與裸名 `method` 雙向相容展開（同時避免誤展開其他類別的同名方法），並補齊 `scripts/test-v051.ts` 單元測試。
 
 #### `v0.5.0`（2026-11-29）
 - **全球 Unicode 腳本邊界切分與全語系自然語言檢索**：
@@ -651,12 +687,12 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ### 9. 實戰基準測試、最佳適用場景、預算指南與架構邊界
 
 #### 最佳甜蜜點（The Sweet Spot）
-ContextSlice（`v0.5.0`）專為「全量塞檔會爆預算，但又不需要架設重型索引伺服器」的真實開發場景而設計：
+ContextSlice（`v0.5.1`）專為「全量塞檔會爆預算，但又不需要架設重型索引伺服器」的真實開發場景而設計：
 - **中小型專案（`10 KLOC – 50 KLOC`）**：專案已大到使用 `repomix` 全量打包會突破 100K+ Tokens，但又不必為此維護背景索引常駐服務或向量資料庫；本工具零依賴、開箱即用，可穩定省下 **70%–90%** Tokens。
 - **超大單一檔案（Large Monolithic / "God" Files，`1,000 – 15,000+` 行）**：結合 **Outline-First 策略**與 **38KB Inline 傳輸護欄**，空 `query` 讀取超大單檔時不會觸發 MCP Host 強制落地暫存檔截斷，而是先給 Agent 完整的單行 `<skeleton>` 符號地圖與 `Coverage` 覆蓋率摘要，再透過 `expand_skeleton_cluster` 按需展開實作細節。
 - **成本敏感與本機優先工作流（Local-First）**：零設定、無背景常駐程式（Daemon）、無需任何外部 API Key。
 
-#### v0.5.0 預算建議表
+#### v0.5.1 預算建議表
 
 | 使用模式 / 場景 | 建議 `budget` | 實際行為與傳輸護欄說明 |
 | :--- | :---: | :--- |
@@ -680,7 +716,7 @@ ContextSlice（`v0.5.0`）專為「全量塞檔會爆預算，但又不需要架
 | **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
 | **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
 
-> **補充說明**：`v0.5.0`（延續 `v0.4.8+` 規範）`ctxslice-mcp` 預設改採 `8,000` Tokens ＋ `38,000` 字元護欄，確保 MCP 單輪回傳穩定 Inline 交付；跨多跳呼叫鏈時可由 Agent 接續以 `query` 或 `expand_skeleton_cluster` 按需展開。
+> **補充說明**：`v0.5.1`（延續 `v0.4.8+` 規範）`ctxslice-mcp` 預設改採 `8,000` Tokens ＋ `38,000` 字元護欄，確保 MCP 單輪回傳穩定 Inline 交付；跨多跳呼叫鏈時可由 Agent 接續以 `query` 或 `expand_skeleton_cluster` 按需展開。
 
 ---
 
