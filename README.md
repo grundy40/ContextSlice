@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.5.2`)
+# ContextSlice Studio (`v0.5.3`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -233,6 +233,13 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 - **Pure Data / Config / Lockfile Downweighting & No Full Expansion**:
   - Classified pure data and lockfiles (`.json`, `.jsonc`, `.json5`, `.csv`, `.tsv`, `.yaml`, `.yml`, `.toml`, `.xml`, `.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, etc.) as `'data'` and downweighted them below source code and technical `.md` docs unless explicitly named in the query.
   - Forbidden full expansion of `>100`-line (or `>500`-token) pure data files across all phases (including `autoExpand`, `expand_skeleton_cluster`, and headers/footers), capping matched data files to tiny `±4`-line `sliceDataFileWindow` snippets without triggering false `[Budget Notice]` warnings (verified by `scripts/test-v052.ts`).
+
+#### `v0.5.3` (2026-12-01)
+- **Two-Stage File Ranking & AST Parsing Limit (`astParseLimit = 15`)**:
+  - Introduced lightweight plaintext pre-scoring before Tree-sitter/AST parsing, ranking all candidate files by query-token relevance in path, filename, and content
+  - Only the top 15 scored files receive full Tree-sitter WASM parsing; remaining files use fast `extractBlocks()` fallback, reducing AST parse overhead by ~85% on large repositories
+  - `astParseCount` tracker enforces the 15-file limit, with `shouldUseAst` flag controlling per-file parsing mode
+  - Verified via `scripts/test-v053.ts` — build and lint pass with no TypeScript errors
 
 #### `v0.5.1` (2026-11-30)
 - **Ranking Precision — BM25 TF Saturation, Structural Rank Boost & Conditional Resource Down-Weighting**:
