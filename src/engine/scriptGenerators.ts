@@ -3329,26 +3329,36 @@ function assembleContextSliceXml(opts) {
     (child.name.startsWith(parent.name + '.') ||
       (child.startLine > parent.startLine && child.endLine <= parent.endLine));
 
+  // v0.5.5: O(1) Hash lookup optimization for call graph construction
+  // Pre-extract tokens from masked content for constant-time symbol lookup
   const callAdj = Array.from({ length: scored.length }, () => new Set());
-  const definedNames = Array.from(symbolMap.keys());
   for (let i = 0; i < scored.length; i++) {
     const caller = scored[i];
+    // v0.5.5: Only call maskFn when we have actual content to analyze
+    if (!caller.full) continue;
     const maskedCaller = maskFn(caller.full);
-    for (const sym of definedNames) {
-      const callerShort = caller.name.includes('.') ? caller.name.split('.').pop() : caller.name;
-      if (sym === caller.name || sym === callerShort) continue;
-      if (maskedCaller.includes(sym)) {
-        const esc = sym.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, '\\$&');
-        const isConstRef = constSymbolNames.has(sym) && sym.length >= 3;
-        const re = isConstRef ? new RegExp('\\b' + esc + '\\b', 'm') : new RegExp('\\b' + esc + '\\s*\\(', 'm');
-        if (re.test(maskedCaller)) {
-          for (const t of (symbolMap.get(sym) || [])) {
-            const target = scored[t];
-            if (isChildMethodOf(target, caller) || isChildMethodOf(caller, target)) continue;
-            callAdj[i].add(t);
-            callAdj[t].add(i);
-          }
-        }
+    // v0.5.5: Single-pass identifier extraction for O(1) lookup
+    const callerTokens = new Set(maskedCaller.match(/[A-Za-z_$][A-Za-z0-9_$]*/g) || []);
+    const callerShort = caller.name.includes('.') ? caller.name.split('.').pop() : caller.name;
+    const callerNameSet = new Set([caller.name, callerShort]);
+
+    for (const tok of callerTokens) {
+      // v0.5.5: Skip same-name references (avoid self-references)
+      if (callerNameSet.has(tok)) continue;
+      // v0.5.5: O(1) Map lookup instead of string scanning + array iteration
+      const targets = symbolMap.get(tok);
+      if (!targets) continue;
+      // Check for symbol conflict (must match exactly or be a const/boundary reference)
+      const esc = tok.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, '\\$&');
+      const isConstRef = constSymbolNames.has(tok) && tok.length >= 3;
+      const re = isConstRef ? new RegExp('\\b' + esc + '\\b', 'm') : new RegExp('\\b' + esc + '\\s*\\(', 'm');
+      if (!re.test(maskedCaller)) continue;
+
+      for (const t of targets) {
+        const target = scored[t];
+        if (isChildMethodOf(target, caller) || isChildMethodOf(caller, target)) continue;
+        callAdj[i].add(t);
+        callAdj[t].add(i);
       }
     }
   }

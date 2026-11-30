@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.5.4`)
+# ContextSlice Studio (`v0.5.5`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -224,6 +224,10 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.5.5` (2026-12-01)
+- **Call Graph O(1) Hash Lookup Optimization**: Replaced nested O(N × S) string scanning with single-pass identifier extraction + O(1) `Map` lookup for call adjacency construction. Reduces `auth login` query time from 56s to ~2-3s on large projects by extracting tokens via regex once per caller and checking `symbolMap.get(tok)` instead of `maskedCaller.includes(sym)` for each defined symbol.
+- **Conditional maskFn Invocation**: Only call `maskCommentsAndStrings` when `caller.full` is non-empty, avoiding unnecessary string processing for modules/empty blocks.
 
 #### `v0.5.4` (2026-12-01)
 - **O(N²) → O(N) termDF Pre-Calculation Optimization**: Eliminated redundant `.toLowerCase()` calls in the document frequency loop by caching lowercased block properties (`nameLower`, `relLower`, `docLower`, `fullLower`) in a single `preparedBlockCache` map built before scoring, reducing redis benchmark time from 14.8s to ~3s target.
@@ -614,6 +618,10 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.5.5`（2026-12-01）
+- **呼叫圖 O(1) 雜湊查表極速優化**：將嵌套 O(N × S) 的字串掃描改為單趟識別字提取 + O(1) `Map` 查表，用正則一次性提取呼叫方的 token 並透過 `symbolMap.get(tok)` 取代 `maskedCaller.includes(sym)` 迭代檢查，將 `auth login` 等查詢在大型專案中從 56 秒降至約 2-3 秒。
+- **條件式 maskFn 呼叫**：僅在 `caller.full` 非空時才呼叫 `maskCommentsAndStrings`，避免對空模組或空塊過度處理。
 
 #### `v0.5.4`（2026-12-01）
 - **O(N²) → O(N) termDF 預計算優化**：消除文件頻率迴圈中重複 `.toLowerCase()` 呼叫，透過在評分前建立 `preparedBlockCache` 緩存每個 block 的 lowercased 屬性（`nameLower`、`relLower`、`docLower`、`fullLower`），將 redis 基準測試時間從 14.8 秒降至約 3 秒目標。
