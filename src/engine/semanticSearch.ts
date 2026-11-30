@@ -1,8 +1,10 @@
 import { getMessages, Locale } from '../i18n';
 import { AstSymbolNode, ComputedNodePlan, DependencyEdge } from '../types/context';
 import {
+  classifyFileRole,
   computeSaturatedTf,
   countOccurrences,
+  doesQueryNameDataFile,
   doesQueryWantResourceFiles,
   extractCodeAndStringChannels,
   extractNormalizedQueryTokens,
@@ -299,19 +301,25 @@ function scoreSingleNode(
 
   if (score <= 0) return null;
 
+  const fileRole = classifyFileRole(node.filePath);
+  const queryNamesDataFile = fileRole === 'data' && doesQueryNameDataFile(rawLower, node.filePath);
   const isDocFile =
+    fileRole === 'doc' ||
     /\.(md|mdx|rst|adoc|asciidoc)$/i.test(pathLower) ||
     /(^|\/)(docs?|documentation|wiki|guides?)\//.test(pathLower) ||
     /(^|\/)(readme|changelog|history|contributing|changes|releases|migration|upgrading|authors|notice|license)([^/]*)$/.test(pathLower);
   const isTestFile =
-    (/(^|\/)(tests?|__tests__|spec|specs|testing|benchmarks?|examples?|samples?)\//.test(pathLower) ||
+    fileRole === 'test' ||
+    ((/(^|\/)(tests?|__tests__|spec|specs|testing|benchmarks?|examples?|samples?)\//.test(pathLower) ||
       (!wantsResourceFiles && /(^|\/)fixtures?\//.test(pathLower)) ||
       /(\.|_)(test|spec)\.[^/]+$/.test(pathLower) ||
-      /(^|\/)test_[^/]+\.[^/]+$/.test(pathLower));
+      /(^|\/)test_[^/]+\.[^/]+$/.test(pathLower)) && fileRole !== 'data');
   const wantsDocs = /\b(readme|changelog|docs|documentation|markdown)\b|\.md\b|文件|說明|说明|文档|ドキュメント|文書|문서/.test(rawLower);
   const wantsTests = /\b(tests?|specs?|pytest|unittest|jest|vitest)\b|測試|测试|テスト|테스트/.test(rawLower);
 
-  if (isDocFile && !wantsDocs) {
+  if (fileRole === 'data' && !queryNamesDataFile) {
+    score = Math.round(score * 0.06);
+  } else if (isDocFile && !wantsDocs) {
     score = Math.round(score * 0.12);
   } else if (isTestFile && !wantsTests) {
     score = Math.round(score * 0.22);
@@ -319,7 +327,7 @@ function scoreSingleNode(
     score = Math.round(score * 1.15);
   }
 
-  if (!wantsResourceFiles && isResourceOrCatalogFile(node.filePath)) {
+  if (!wantsResourceFiles && !queryNamesDataFile && isResourceOrCatalogFile(node.filePath)) {
     score = Math.round(score * 0.4);
   }
 

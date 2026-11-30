@@ -5,6 +5,7 @@ import {
   McpToolInvocationRecord,
   ParsedWorkspace,
 } from '../types/context';
+import { isPureDataOrLockFile } from './scoringUtils';
 
 /**
  * Analyzes AST & dependency graph topology to identify folded (skeleton/map) nodes
@@ -84,6 +85,7 @@ export function detectHighComplexityClusters(
       );
     const isDocOrTest =
       node.defStrength === 'fenced' ||
+      isPureDataOrLockFile(node.filePath) ||
       /\.(md|mdx|markdown|rst|adoc|txt)$/i.test(node.filePath) ||
       /(?:^|\/)(?:docs?|documentation|tests?|__tests__|spec)(?:\/|$)/i.test(node.filePath);
 

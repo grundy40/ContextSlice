@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Copy, Download, FileText, Zap } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, Download, FileText, Zap } from 'lucide-react';
 import { exportContextManualPdf } from '../engine/pdfManualExporter';
 import {
   generateCliScript,
@@ -156,6 +156,18 @@ export function UniversalOutputPanel({
           <span className="text-emerald-400">{t.output.savedPct(assembly.metrics.codeReductionPercent)}</span>
         </div>
 
+        {assembly.budgetNotice?.exceeded && (
+          <div className="p-2.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-200 space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.output.budgetNoticeTitle}</span>
+            </div>
+            <p className="text-[11px] leading-relaxed font-mono text-amber-100/90 break-words">
+              {assembly.budgetNotice.message}
+            </p>
+          </div>
+        )}
+
         <button
           type="button"
           disabled={pdfStatus === 'generating'}
@@ -175,6 +187,15 @@ export function UniversalOutputPanel({
             </>
           )}
         </button>
+
+        <a
+          href="/ContextSlice-v0.5.2.zip"
+          download="ContextSlice-v0.5.2.zip"
+          className="w-full py-1.5 px-3 rounded-md border border-slate-700/80 bg-[#0B0F17] hover:bg-slate-800/80 hover:border-emerald-500/40 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>{locale === 'zh-TW' ? '下載完整專案壓縮檔 (GitHub 架構 ZIP)' : 'Download GitHub Structure ZIP'}</span>
+        </a>
 
         {/* Automated Skeleton Expansion MCP Tool-Call Strip */}
         {assembly.detectedClusters.length > 0 && assembly.autoExpansionToolCall && (

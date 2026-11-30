@@ -35,6 +35,376 @@ export const RESOURCE_FILE_TOKENS = new Set([
 const RESOURCE_QUERY_RE =
   /\b(assets?|catalogs?|icons?|locales?|i18n|l10n|fixtures?|mocks?|translations?)\b|圖示|图标|語系|语系|本地化|翻譯|翻译|假資料|假数据|資源|资源/i;
 
+export type FileRole = 'source' | 'doc' | 'test' | 'data';
+
+export const PURE_DATA_EXT_RE =
+  /\.(json|jsonc|json5|csv|tsv|yaml|yml|toml|xml|ini|cfg|conf|properties|lock|ndjson|jsonl)$/i;
+
+export const LOCKFILE_NAME_RE =
+  /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum|Podfile\.lock|packages\.lock\.json|uv\.lock|flake\.lock|mix\.lock)$/i;
+
+export const DOC_FILE_EXT_RE = /\.(md|mdx|markdown|rst|adoc|asciidoc|txt)$/i;
+export const DOC_FILE_PATH_RE =
+  /(^|\/)(docs?|documentation|wiki|guides?)\/|(^|\/)(README|CHANGELOG|HISTORY|CONTRIBUTING|CHANGES|RELEASES|MIGRATION|UPGRADING|AUTHORS|NOTICE|LICENSE)([^/]*)$/i;
+export const TEST_FILE_PATH_RE =
+  /(^|\/)(tests?|__tests__|spec|specs|testing|fixtures?|benchmarks?|examples?|samples?)\/|(\.|_)(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.[^/]+$/i;
+
+export function isPureDataOrLockFile(filePath: string): boolean {
+  const norm = String(filePath || '').replace(/\\/g, '/');
+  if (!norm) return false;
+  return PURE_DATA_EXT_RE.test(norm) || LOCKFILE_NAME_RE.test(norm);
+}
+
+export function classifyFileRole(filePath: string): FileRole {
+  const norm = String(filePath || '').replace(/\\/g, '/');
+  if (isPureDataOrLockFile(norm)) return 'data';
+  if (DOC_FILE_EXT_RE.test(norm) || DOC_FILE_PATH_RE.test(norm)) return 'doc';
+  if (TEST_FILE_PATH_RE.test(norm)) return 'test';
+  return 'source';
+}
+
+export function doesQueryNameDataFile(rawQuery: string, filePath: string): boolean {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  const norm = String(filePath || '').replace(/\\/g, '/').toLowerCase();
+  if (!q || !norm) return false;
+  const baseName = norm.split('/').pop() ?? norm;
+  const stem = baseName.replace(/\.[^.]+$/, '');
+  if (baseName.length >= 4 && q.includes(baseName)) return true;
+  if (stem.length >= 3 && q === stem) return true;
+  const extMatch = baseName.match(/\.([a-z0-9]+)$/);
+  const ext = extMatch ? extMatch[1] : '';
+  if (ext && new RegExp(`\\b${ext}\\b`, 'i').test(q) && stem.length >= 3) {
+    const stemWords = splitIdentifierWords(stem);
+    if (stemWords.some((w) => w.length >= 3 && q.includes(w))) return true;
+  }
+  return false;
+}
+
+/**
+ * Zero-dependency BPE-aligned token estimator mirroring tiktoken (cl100k_base heuristics).
+ * Splits identifiers into subword chunks (~3.5-3.8 chars per token), handles CJK characters,
+ * punctuation, and whitespace efficiently with zero external library dependencies.
+ */
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  let tokens = 0;
+  const chunks = text.match(/[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[^\sA-Za-z0-9_]|\s+/g);
+  if (!chunks) return Math.ceil(text.length / 4);
+
+  for (const chunk of chunks) {
+    if (/^\s+$/.test(chunk)) {
+      tokens += chunk.includes('\n') ? 1.0 : 0.35;
+    } else if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(chunk)) {
+      if (chunk.length <= 4) {
+        tokens += 1;
+      } else {
+        tokens += Math.ceil(chunk.length / 2.5);
+      }
+    } else if (/^[0-9]+$/.test(chunk)) {
+      tokens += Math.max(1, Math.ceil(chunk.length / 2.5));
+    } else {
+      const codePoint = chunk.charCodeAt(0);
+      if (codePoint >= 128) {
+        tokens += 1.6;
+      } else {
+        tokens += 1.0;
+      }
+    }
+  }
+  return Math.max(1, Math.round(tokens));
+}
+
+export function mergeLineRanges(ranges: Array<[number, number]>): Array<[number, number]> {
+  if (ranges.length === 0) return [];
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [rawS, rawE] of sorted) {
+    const s = Math.max(1, rawS);
+    const e = Math.max(s, rawE);
+    if (merged.length === 0) {
+      merged.push([s, e]);
+    } else {
+      const prev = merged[merged.length - 1];
+      if (s <= prev[1] + 1) {
+        prev[1] = Math.max(prev[1], e);
+      } else {
+        merged.push([s, e]);
+      }
+    }
+  }
+  return merged;
+}
+
+export interface CompactWindowSlice {
+  windowedCode: string;
+  ranges: Array<[number, number]>;
+  tokens: number;
+  isFolded: boolean;
+}
+
+function clampSingleLineLength(line: string, maxChars = 280): string {
+  if (line.length <= maxChars) return line;
+  return `${line.slice(0, maxChars - 24)} ... [line truncated]`;
+}
+
+/**
+ * Compact windowing for pure data / config / lock files (>100 lines or oversized single-line payloads).
+ * Emits tiny +/-radius windows around the highest-scoring matched lines, strictly capped at `maxTokens`.
+ */
+export function sliceDataFileWindow(
+  content: string,
+  queryTerms: string[],
+  radius = 4,
+  maxTokens = 320,
+  maxWindows = 3,
+): CompactWindowSlice {
+  const lines = String(content || '').replace(/\r\n/g, '\n').split('\n');
+  const totalLines = lines.length;
+  const effMaxTokens = Math.max(40, maxTokens);
+
+  const scoredHits: Array<{ line: number; hits: number }> = [];
+  if (queryTerms.length > 0) {
+    for (let i = 0; i < lines.length; i++) {
+      const lower = lines[i].toLowerCase();
+      let hits = 0;
+      for (const term of queryTerms) {
+        if (lower.includes(term)) hits++;
+      }
+      if (hits > 0) scoredHits.push({ line: i + 1, hits });
+    }
+  }
+
+  scoredHits.sort((a, b) => b.hits - a.hits || a.line - b.line);
+  const pickedLines: number[] = [];
+  const minGap = radius * 2 + 2;
+  for (const h of scoredHits) {
+    if (pickedLines.some((ln) => Math.abs(ln - h.line) < minGap)) continue;
+    pickedLines.push(h.line);
+    if (pickedLines.length >= maxWindows) break;
+  }
+
+  const rawRanges: Array<[number, number]> =
+    pickedLines.length > 0
+      ? pickedLines.map((ln) => [Math.max(1, ln - radius), Math.min(totalLines, ln + radius)])
+      : [[1, Math.min(totalLines, Math.max(5, radius * 2 + 1))]];
+
+  const merged = mergeLineRanges(rawRanges);
+  const contentBudget = Math.max(24, effMaxTokens - 24);
+  const parts: string[] = [];
+  const usedRanges: Array<[number, number]> = [];
+  let accTokens = 0;
+
+  for (let idx = 0; idx < merged.length; idx++) {
+    const [s, e] = merged[idx];
+    const sliceLines: string[] = [];
+    let endWritten = s - 1;
+    for (let ln = s; ln <= e; ln++) {
+      const rawLine = lines[ln - 1] ?? '';
+      const candidate = clampSingleLineLength(rawLine, 280);
+      const tk = estimateTokens(candidate);
+      if (accTokens + tk > contentBudget && sliceLines.length > 0) break;
+      sliceLines.push(candidate);
+      accTokens += tk;
+      endWritten = ln;
+    }
+    if (sliceLines.length === 0) break;
+    if (idx > 0 && usedRanges.length > 0) {
+      const prevEnd = usedRanges[usedRanges.length - 1][1];
+      if (s > prevEnd + 1) {
+        parts.push(`// ... lines ${prevEnd + 1}-${s - 1} omitted ...`);
+      }
+    }
+    parts.push(sliceLines.join('\n'));
+    usedRanges.push([s, endWritten]);
+    if (accTokens >= contentBudget) break;
+  }
+
+  if (usedRanges.length === 0 && lines.length > 0) {
+    const fallbackLine = clampSingleLineLength(lines[0], Math.max(80, Math.min(240, effMaxTokens * 2)));
+    parts.push(fallbackLine);
+    usedRanges.push([1, 1]);
+  }
+
+  const lastShown = usedRanges.length > 0 ? usedRanges[usedRanges.length - 1][1] : 0;
+  if (lastShown < totalLines) {
+    parts.push(`// ... ${totalLines - lastShown} more data lines omitted (pure data file capped) ...`);
+  }
+
+  let windowedCode = parts.join('\n');
+  let tk = estimateTokens(windowedCode);
+  if (tk > effMaxTokens) {
+    const outLines = windowedCode.split('\n');
+    while (outLines.length > 1 && estimateTokens(outLines.join('\n')) > effMaxTokens) {
+      outLines.pop();
+    }
+    windowedCode = outLines.join('\n');
+    tk = estimateTokens(windowedCode);
+  }
+
+  return {
+    windowedCode,
+    ranges: usedRanges.length > 0 ? usedRanges : [[1, 1]],
+    tokens: tk,
+    isFolded: lastShown < totalLines || (usedRanges.length > 0 && usedRanges[0][0] > 1),
+  };
+}
+
+/**
+ * Query-focused focal windowing & excess folding when even high-priority focal content
+ * exceeds the available token budget. Always keeps signature/declaration lines plus the
+ * deepest/highest-scoring query-hit windows, inserting clear fold markers.
+ */
+export function sliceFocalWindow(
+  fullCode: string,
+  startLine: number,
+  queryTerms: string[],
+  maxTokens: number,
+): CompactWindowSlice {
+  const text = String(fullCode || '');
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const fullEndLine = startLine + Math.max(0, lines.length - 1);
+  const rawTk = estimateTokens(text);
+
+  if (rawTk <= maxTokens || lines.length <= 4) {
+    return {
+      windowedCode: text,
+      ranges: [[startLine, fullEndLine]],
+      tokens: rawTk,
+      isFolded: false,
+    };
+  }
+
+  const effMaxTokens = Math.max(60, maxTokens);
+  const headerBudget = Math.max(40, Math.min(Math.floor(effMaxTokens * 0.28), 320));
+  const maxHeaderLines = Math.min(lines.length, 18);
+  let headerEndRel = 0; // inclusive 0-based
+  let headerTk = 0;
+  let seenDeclLine = false;
+  for (let i = 0; i < maxHeaderLines; i++) {
+    const lt = lines[i].trim();
+    const tk = estimateTokens(lines[i]);
+    if (headerTk + tk > headerBudget && i > 0) break;
+    headerTk += tk;
+    headerEndRel = i;
+    if (lt && !lt.startsWith('//') && !lt.startsWith('#') && !lt.startsWith('/*') && !lt.startsWith('*') && !lt.startsWith('@')) {
+      seenDeclLine = true;
+      if (lt.includes('{') || lt.endsWith(':') || lt.endsWith(')')) {
+        break;
+      }
+    }
+    if (seenDeclLine && i >= 6) break;
+  }
+
+  // Score body lines after headerEndRel for query hits + nested method/function signatures
+  const scoredBody: Array<{ relIdx: number; score: number }> = [];
+  const declHintRe = /^\s*(?:public|private|protected|internal|override|suspend|open|inline|async|export|def|func|fn|fun|function|class|struct)\b/;
+  for (let i = headerEndRel + 1; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const lower = raw.toLowerCase();
+    let sc = 0;
+    for (const term of queryTerms) {
+      if (lower.includes(term)) sc += 3;
+    }
+    if (sc > 0 && declHintRe.test(raw)) sc += 2;
+    if (sc > 0) scoredBody.push({ relIdx: i, score: sc });
+  }
+
+  scoredBody.sort((a, b) => b.score - a.score || a.relIdx - b.relIdx);
+  const radius = effMaxTokens >= 1800 ? 10 : effMaxTokens >= 800 ? 6 : 3;
+  const maxHitCenters = effMaxTokens >= 1800 ? 6 : effMaxTokens >= 800 ? 4 : 2;
+  const pickedCenters: number[] = [];
+  for (const cand of scoredBody) {
+    if (pickedCenters.some((c) => Math.abs(c - cand.relIdx) < radius * 2 + 2)) continue;
+    pickedCenters.push(cand.relIdx);
+    if (pickedCenters.length >= maxHitCenters) break;
+  }
+
+  const rawRanges: Array<[number, number]> = [[startLine, startLine + headerEndRel]];
+  if (pickedCenters.length > 0) {
+    for (const c of pickedCenters) {
+      const s = startLine + Math.max(headerEndRel + 1, c - radius);
+      const e = startLine + Math.min(lines.length - 1, c + radius);
+      rawRanges.push([s, e]);
+    }
+  } else if (headerEndRel + 1 < lines.length) {
+    const fallbackEnd = Math.min(lines.length - 1, headerEndRel + Math.max(4, radius * 2));
+    rawRanges.push([startLine + headerEndRel + 1, startLine + fallbackEnd]);
+  }
+
+  const merged = mergeLineRanges(rawRanges);
+  const reserveNoteTk = 42;
+  const bodyTokenLimit = Math.max(40, effMaxTokens - reserveNoteTk);
+  const parts: string[] = [];
+  const usedRanges: Array<[number, number]> = [];
+  let accTokens = 0;
+
+  for (let idx = 0; idx < merged.length; idx++) {
+    const [s, e] = merged[idx];
+    const sliceLines: string[] = [];
+    let endWritten = s - 1;
+    for (let absLn = s; absLn <= e; absLn++) {
+      const lineStr = lines[absLn - startLine];
+      if (lineStr === undefined) break;
+      const tk = estimateTokens(lineStr);
+      if (accTokens + tk > bodyTokenLimit && (idx > 0 || sliceLines.length > 0)) break;
+      sliceLines.push(lineStr);
+      accTokens += tk;
+      endWritten = absLn;
+    }
+    if (sliceLines.length === 0) continue;
+    if (usedRanges.length > 0) {
+      const prevEnd = usedRanges[usedRanges.length - 1][1];
+      if (s > prevEnd + 1) {
+        parts.push(`// ... lines ${prevEnd + 1}-${s - 1} omitted (folded to fit budget) ...`);
+      }
+    }
+    parts.push(sliceLines.join('\n'));
+    usedRanges.push([s, endWritten]);
+    if (accTokens >= bodyTokenLimit) break;
+  }
+
+  const lastWritten = usedRanges.length > 0 ? usedRanges[usedRanges.length - 1][1] : startLine + headerEndRel;
+  if (lastWritten < fullEndLine) {
+    parts.push(`// ... lines ${lastWritten + 1}-${fullEndLine} omitted (folded to fit budget) ...`);
+  }
+
+  let windowedCode = parts.join('\n');
+  let tk = estimateTokens(windowedCode);
+  if (tk > effMaxTokens) {
+    const outLines = windowedCode.split('\n');
+    while (outLines.length > 1 && estimateTokens(outLines.join('\n')) > effMaxTokens) {
+      outLines.pop();
+    }
+    windowedCode = outLines.join('\n');
+    tk = estimateTokens(windowedCode);
+  }
+
+  return {
+    windowedCode,
+    ranges: usedRanges.length > 0 ? usedRanges : [[startLine, Math.min(fullEndLine, startLine + headerEndRel)]],
+    tokens: tk,
+    isFolded: true,
+  };
+}
+
+export function computeRecommendedBudget(requiredTokens: number): number {
+  if (requiredTokens <= 0) return 1000;
+  const buffered = Math.ceil(requiredTokens * 1.05);
+  if (buffered >= 4000) return Math.ceil(buffered / 1000) * 1000;
+  return Math.ceil(buffered / 500) * 500;
+}
+
+export function formatBudgetNotice(
+  usedTokenDisplay: string | number,
+  budget: number,
+  requiredTokens: number,
+  recommendedBudget: number,
+): string {
+  return `[Budget Notice] Focal content exceeds current budget (used: ${usedTokenDisplay} / ${budget}, full focal context requires ~${requiredTokens} tokens). Excess sections are folded. Re-run with budget >= ${recommendedBudget} if full implementation details are required.`;
+}
+
 /**
  * Splits an identifier or file path segment on camelCase, PascalCase, snake_case,
  * kebab-case, dots, and slashes before lowercasing.

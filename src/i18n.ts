@@ -352,6 +352,7 @@ const zhTW = {
   output: {
     asideAria: '匯出與使用方式',
     usageTitle: '這次要送給 AI 的用量',
+    budgetNoticeTitle: '焦點內容超過預算（已自動折疊超出部分）',
     countsLine: (full: number, skel: number, map: number, excluded: number) =>
       `完整 ${full} · 外框 ${skel} · 名單 ${map} · 略過 ${excluded}`,
     savedPct: (pct: number) => `省 ${pct}%`,
@@ -885,6 +886,7 @@ const en: Messages = {
   output: {
     asideAria: 'Export & Integration Panel',
     usageTitle: 'Context Payload Usage',
+    budgetNoticeTitle: 'Focal Content Exceeds Budget (Excess Folded)',
     countsLine: (full: number, skel: number, map: number, excluded: number) =>
       `Full ${full} · Skel ${skel} · Map ${map} · Skip ${excluded}`,
     savedPct: (pct: number) => `Saved ${pct}%`,

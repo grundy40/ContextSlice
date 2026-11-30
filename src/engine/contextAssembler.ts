@@ -11,7 +11,7 @@ import {
   ParsedWorkspace,
   ProtocolComparisonMetrics,
 } from '../types/context';
-import { buildPythonClassSkeleton, estimateTokens } from './astParser';
+import { buildPythonClassSkeleton } from './astParser';
 import {
   detectHighComplexityClusters,
   invokeSkeletonExpansionMcpTool,
@@ -19,32 +19,29 @@ import {
 
 import { bilingualLookup, MULTILINGUAL_SCRIPT_RE } from './cjkTokenizer';
 import {
+  classifyFileRole,
+  computeRecommendedBudget,
   computeSaturatedTf,
   countOccurrences,
+  doesQueryNameDataFile,
   doesQueryWantResourceFiles,
   ENGLISH_CONVERSATIONAL_STOPWORDS as EN_CONVERSATIONAL_STOPWORDS,
+  estimateTokens,
   extractCodeAndStringChannels,
   extractNormalizedQueryTokens,
+  FileRole,
+  formatBudgetNotice,
+  isPureDataOrLockFile,
   isResourceOrCatalogFile,
+  mergeLineRanges,
+  sliceDataFileWindow,
+  sliceFocalWindow,
   splitIdentifierWords,
   SYNTAX_NOISE_WORDS,
 } from './scoringUtils';
 
-const PLAIN_TEXT_CONFIG_EXT_RE = /\.(json|jsonc|json5|yaml|yml|toml|ini|cfg|conf|xml|properties|txt)$/i;
+const PLAIN_TEXT_CONFIG_EXT_RE = /\.(json|jsonc|json5|csv|tsv|yaml|yml|toml|ini|cfg|conf|xml|properties|lock|ndjson|jsonl|txt)$/i;
 const DOC_EXT_RE = /\.(md|mdx|markdown|rst|adoc|asciidoc)$/i;
-const DOC_PATH_RE =
-  /(^|\/)(docs?|documentation|wiki|guides?)\/|(^|\/)(README|CHANGELOG|HISTORY|CONTRIBUTING|CHANGES|RELEASES|MIGRATION|UPGRADING|AUTHORS|NOTICE|LICENSE)([^/]*)$/i;
-const TEST_PATH_RE =
-  /(^|\/)(tests?|__tests__|spec|specs|testing|fixtures?|benchmarks?|examples?|samples?)\/|(\.|_)(test|spec)\.[^/]+$|(^|\/)test_[^/]+\.[^/]+$/i;
-
-type FileRole = 'doc' | 'test' | 'source';
-
-function classifyFileRole(filePath: string): FileRole {
-  const norm = filePath.replace(/\\/g, '/');
-  if (DOC_EXT_RE.test(norm) || DOC_PATH_RE.test(norm)) return 'doc';
-  if (TEST_PATH_RE.test(norm)) return 'test';
-  return 'source';
-}
 
 function getQueryRoleIntents(query: string): { wantsDocs: boolean; wantsTests: boolean } {
   const q = query.toLowerCase();
@@ -84,27 +81,6 @@ function escapeXmlText(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
-function mergeLineRanges(ranges: Array<[number, number]>): Array<[number, number]> {
-  if (ranges.length === 0) return [];
-  const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const merged: Array<[number, number]> = [];
-  for (const [rawS, rawE] of sorted) {
-    const s = Math.max(1, rawS);
-    const e = Math.max(s, rawE);
-    if (merged.length === 0) {
-      merged.push([s, e]);
-    } else {
-      const prev = merged[merged.length - 1];
-      if (s <= prev[1] + 1) {
-        prev[1] = Math.max(prev[1], e);
-      } else {
-        merged.push([s, e]);
-      }
-    }
-  }
-  return merged;
-}
-
 function formatShownLines(ranges: Array<[number, number]>): string {
   const merged = mergeLineRanges(ranges);
   if (merged.length === 0) return 'none';
@@ -118,47 +94,7 @@ interface ConfigWindowSlice {
   windowedCode: string;
   ranges: Array<[number, number]>;
   tokens: number;
-}
-
-function slicePlainTextConfigWindow(
-  content: string,
-  queryTerms: string[],
-): ConfigWindowSlice | null {
-  const lines = content.replace(/\r\n/g, '\n').split('\n');
-  if (lines.length <= 200) return null;
-
-  const matchedLines: number[] = [];
-  if (queryTerms.length > 0) {
-    for (let i = 0; i < lines.length; i++) {
-      const lower = lines[i].toLowerCase();
-      if (queryTerms.some((t) => lower.includes(t))) {
-        matchedLines.push(i + 1);
-      }
-    }
-  }
-
-  const rawRanges: Array<[number, number]> =
-    matchedLines.length > 0
-      ? matchedLines.map((ln) => [Math.max(1, ln - 40), Math.min(lines.length, ln + 40)])
-      : [[1, Math.min(lines.length, 81)]];
-
-  const merged = mergeLineRanges(rawRanges);
-  const parts: string[] = [];
-  for (let idx = 0; idx < merged.length; idx++) {
-    const [s, e] = merged[idx];
-    if (idx > 0) {
-      const prevEnd = merged[idx - 1][1];
-      parts.push(`// ... lines ${prevEnd + 1}-${s - 1} omitted ...`);
-    }
-    parts.push(lines.slice(s - 1, e).join('\n'));
-  }
-
-  const windowedCode = parts.join('\n');
-  return {
-    windowedCode,
-    ranges: merged,
-    tokens: estimateTokens(windowedCode),
-  };
+  isFolded?: boolean;
 }
 
 function buildRepositoryFileTree(files: CodeFile[], maxTokens = 1800): string[] {
@@ -528,6 +464,7 @@ export function scoreNodeRelevance(
   roleIntents: { wantsDocs: boolean; wantsTests: boolean } = { wantsDocs: false, wantsTests: false },
   intent: 'symbol' | 'text' = 'text',
   wantsResourceFiles = false,
+  rawQuery = '',
 ): number {
   if (queryTerms.length === 0) return 0;
   const totalNodes = Math.max(1, allNodes.length);
@@ -652,13 +589,16 @@ export function scoreNodeRelevance(
     }
   }
 
-  // 8. File-role weighting & conditional resource/catalog down-weighting
+  // 8. File-role weighting & pure-data/lockfile down-weighting
   if (score > 0) {
     let role = classifyFileRole(node.filePath);
+    const queryNamesData = role === 'data' && doesQueryNameDataFile(rawQuery, node.filePath);
     if (wantsResourceFiles && role === 'test' && /(^|\/)fixtures?\//i.test(node.filePath) && !/(\.|_)(test|spec)\.[^/]+$|(^|\/)(tests?|__tests__|specs?)\//i.test(node.filePath)) {
       role = 'source';
     }
-    if (intent === 'symbol') {
+    if (role === 'data' && !queryNamesData) {
+      score *= intent === 'symbol' ? 0.05 : 0.06;
+    } else if (intent === 'symbol') {
       if (role === 'doc' && !roleIntents.wantsDocs) score *= 0.12;
       else if (role === 'test' && !roleIntents.wantsTests) score *= 0.22;
       else if (role === 'source') score *= 1.25;
@@ -668,7 +608,7 @@ export function scoreNodeRelevance(
       else if (role === 'source') score *= 1.15;
     }
 
-    if (!wantsResourceFiles && isResourceOrCatalogFile(node.filePath)) {
+    if (!wantsResourceFiles && !queryNamesData && isResourceOrCatalogFile(node.filePath)) {
       score *= 0.4;
     }
   }
@@ -1084,16 +1024,19 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     isNodeEffectiveDefMap.set(node.id, isEffective);
   }
 
-  // Precompute ±40-line local windows for >200-line plain-text config files & compact windows for Markdown/doc/mention-only files
+  // Precompute tiny +/-4-line windows for >100-line (or oversized single-line) pure data/lockfiles & compact windows for Markdown/doc files
   const configWindowByNodeId = new Map<string, ConfigWindowSlice>();
   for (const node of nodes) {
     const isFileDefiner = Boolean(fileHasEffectiveDefMap.get(node.fileId));
     const isMentionOnly = intent === 'symbol' && repoHasAnyQueriedDef && !isFileDefiner;
     const isHtmlOrDoc = DOC_EXT_RE.test(node.filePath) || /\.(html?|xhtml)$/i.test(node.filePath);
     if (node.kind === 'module') {
-      if (node.lineCount > 200 && PLAIN_TEXT_CONFIG_EXT_RE.test(node.filePath)) {
-        const win = slicePlainTextConfigWindow(node.fullCode, queryTerms);
-        if (win) configWindowByNodeId.set(node.id, win);
+      if (isPureDataOrLockFile(node.filePath)) {
+        if (node.lineCount > 100 || node.rawTokens > 500) {
+          configWindowByNodeId.set(node.id, sliceDataFileWindow(node.fullCode, queryTerms, 4, 320, 3));
+        }
+      } else if (/\.txt$/i.test(node.filePath) && node.lineCount > 100) {
+        configWindowByNodeId.set(node.id, sliceDataFileWindow(node.fullCode, queryTerms, 6, 480, 2));
       } else if (isHtmlOrDoc && node.lineCount > 45) {
         const win = isMentionOnly
           ? sliceDocWindow(node.fullCode, queryTerms, 12, 280, 1)
@@ -1108,10 +1051,15 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   const getEffectiveRawTokens = (node: AstSymbolNode) =>
     configWindowByNodeId.get(node.id)?.tokens ?? node.rawTokens;
-  const getEffectiveSkelTokens = (node: AstSymbolNode) =>
-    DOC_EXT_RE.test(node.filePath) || Boolean(configWindowByNodeId.get(node.id) && intent === 'symbol' && repoHasAnyQueriedDef && !fileHasEffectiveDefMap.get(node.fileId))
-      ? Math.min(node.skeletonTokens, configWindowByNodeId.get(node.id)?.tokens ?? node.skeletonTokens)
+  const getEffectiveSkelTokens = (node: AstSymbolNode) => {
+    const win = configWindowByNodeId.get(node.id);
+    if (isPureDataOrLockFile(node.filePath) && win) {
+      return Math.min(node.skeletonTokens, win.tokens);
+    }
+    return DOC_EXT_RE.test(node.filePath) || Boolean(win && intent === 'symbol' && repoHasAnyQueriedDef && !fileHasEffectiveDefMap.get(node.fileId))
+      ? Math.min(node.skeletonTokens, win?.tokens ?? node.skeletonTokens)
       : node.skeletonTokens;
+  };
 
   // 1. Score all nodes with TF-IDF scarcity weighting + file-role & definition-vs-mention weighting
   const baseScores = new Map<string, number>();
@@ -1119,7 +1067,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   for (const node of nodes) {
     baseScores.set(
       node.id,
-      scoreNodeRelevance(node, queryTerms, nodes, roleIntents, intent, wantsResourceFiles),
+      scoreNodeRelevance(node, queryTerms, nodes, roleIntents, intent, wantsResourceFiles, query),
     );
     matchedTermsById.set(node.id, countNodeMatchedTerms(node, queryTerms));
   }
@@ -1160,6 +1108,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   const hasSourceMatches = nodes.some(
     (n) => classifyFileRole(n.filePath) === 'source' && (scores.get(n.id) ?? 0) > 0,
   );
+  const hasNonDataMatches = nodes.some(
+    (n) => classifyFileRole(n.filePath) !== 'data' && (scores.get(n.id) ?? 0) > 0,
+  );
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const isChildMethodOf = (child: AstSymbolNode, parent: AstSymbolNode): boolean =>
     child.fileId === parent.fileId &&
@@ -1187,7 +1138,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       ? rankedAll.filter((r) => definerFileIds.has(r.node.fileId) && (!hasSourceMatches || r.role === 'source' || r.isDef))
       : hasSourceMatches
         ? rankedAll.filter((r) => r.role === 'source')
-        : rankedAll;
+        : hasNonDataMatches
+          ? rankedAll.filter((r) => r.role !== 'data' || doesQueryNameDataFile(query, r.node.filePath))
+          : rankedAll;
 
     const definerPool = hasDefinerFiles ? eligibleRanked.filter((r) => r.isDef) : [];
     const focalPool = definerPool.length > 0 ? definerPool : eligibleRanked;
@@ -1280,18 +1233,21 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   // 4. Two-Pass Priority Ordering (Focal Targets FIRST, then 1-hop/direct core, then capped peripheral hop >= 2)
   const plansMap = new Map<string, ComputedNodePlan>();
-  const packetOverheadTokens = 95;
-  let remainingBudget = Math.max(0, budgetTokens - packetOverheadTokens);
+  const safeBudget = budgetTokens > 0 ? Math.max(0, Math.floor(budgetTokens * 0.98)) : 0;
+  const packetOverheadTokens = 110;
+  const FILE_WRAPPER_RESERVE = 28;
+  const BLOCK_WRAPPER_RESERVE = 28;
+  let remainingBudget = Math.max(0, safeBudget - packetOverheadTokens);
   const docBudgetCap = intent === 'text' && !roleIntents.wantsTests
-    ? Math.floor(budgetTokens * 0.7)
+    ? Math.floor(safeBudget * 0.7)
     : hasSourceMatches
-      ? Math.min(2048, Math.floor(budgetTokens * 0.12))
-      : Math.min(6144, Math.floor(budgetTokens * 0.5));
+      ? Math.min(2048, Math.floor(safeBudget * 0.12))
+      : Math.min(6144, Math.floor(safeBudget * 0.5));
   const testBudgetCap = hasSourceMatches
-    ? Math.min(3072, Math.floor(budgetTokens * 0.2))
-    : Math.floor(budgetTokens * 0.65);
+    ? Math.min(3072, Math.floor(safeBudget * 0.2))
+    : Math.floor(safeBudget * 0.65);
   const peripheralBudgetCap =
-    budgetTokens <= 16384 ? Math.floor(budgetTokens * 0.25) : Math.floor(budgetTokens * 0.3);
+    safeBudget <= 16384 ? Math.floor(safeBudget * 0.25) : Math.floor(safeBudget * 0.3);
   let docBudgetUsed = 0;
   let testBudgetUsed = 0;
   let peripheralBudgetUsed = 0;
@@ -1299,7 +1255,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   const fileByIdPre = new Map(activeFiles.map((f) => [f.id, f]));
   const fileHeaderTokenCache = new Map<string, number>();
   for (const f of activeFiles) {
-    if (PLAIN_TEXT_CONFIG_EXT_RE.test(f.path) || DOC_EXT_RE.test(f.path)) continue;
+    if (PLAIN_TEXT_CONFIG_EXT_RE.test(f.path) || DOC_EXT_RE.test(f.path) || isPureDataOrLockFile(f.path)) continue;
     const hdr = extractFileHeader(f.content);
     if (hdr) fileHeaderTokenCache.set(f.id, estimateTokens(hdr.header) + 12);
   }
@@ -1341,8 +1297,8 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   };
 
   const roleRank = (role: FileRole) => {
-    if (intent === 'text') return role === 'test' ? 2 : 0;
-    return role === 'source' ? 0 : role === 'test' ? 1 : 2;
+    if (intent === 'text') return role === 'data' ? 3 : role === 'test' ? 2 : 0;
+    return role === 'source' ? 0 : role === 'test' ? 1 : role === 'doc' ? 2 : 3;
   };
   const prioritySorted = [...nodes].sort((a, b) => {
     const ovA = overrides[a.id] ?? 'auto';
@@ -1389,12 +1345,15 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     return typeB - typeA;
   });
 
+  const openedFiles = new Set<string>();
   const headerChargedFileIds = new Set<string>();
   const getHeaderReserve = (node: AstSymbolNode): number => {
     if (headerChargedFileIds.has(node.fileId)) return 0;
     if (node.kind === 'module' && node.startLine === 1) return 0;
     return fileHeaderTokenCache.get(node.fileId) ?? 0;
   };
+  const getFileOpenReserve = (node: AstSymbolNode): number =>
+    openedFiles.has(node.fileId) ? 0 : FILE_WRAPPER_RESERVE;
 
   const isCoveredByFullParent = (node: AstSymbolNode): boolean => {
     if (node.kind !== 'method') return false;
@@ -1402,6 +1361,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       (p) => p.tier === 'full' && p.node.kind === 'class' && isChildMethodOf(node, p.node),
     );
   };
+
+  let focalFolded = false;
+  let focalRequiredTokens = 0;
 
   for (const node of prioritySorted) {
     const override = overrides[node.id] ?? 'auto';
@@ -1412,9 +1374,12 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     const effSkelTokens = getEffectiveSkelTokens(node);
     const role = classifyFileRole(node.filePath);
     const peripheral = isPeripheralNode(node);
+    const isUnnamedData = role === 'data' && !doesQueryNameDataFile(query, node.filePath);
+    const isCappedData = isPureDataOrLockFile(node.filePath) && (node.lineCount > 100 || node.rawTokens > 500);
 
     let tier: NodeTier = 'excluded';
     let reason = eng.reasonDefaultExcluded;
+    let customInjectedTokens: number | null = null;
 
     if (override === 'exclude') {
       tier = 'excluded';
@@ -1422,13 +1387,17 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     } else if (override === 'full') {
       tier = 'full';
       const hdrCost = getHeaderReserve(node);
-      remainingBudget = Math.max(0, remainingBudget - effRawTokens - Math.min(remainingBudget, hdrCost));
+      const openCost = getFileOpenReserve(node);
+      remainingBudget = Math.max(0, remainingBudget - effRawTokens - BLOCK_WRAPPER_RESERVE - openCost - Math.min(remainingBudget, hdrCost));
+      openedFiles.add(node.fileId);
       if (hdrCost > 0) headerChargedFileIds.add(node.fileId);
       reason = eng.reasonManualFull;
     } else if (override === 'skeleton') {
       tier = 'skeleton';
       const hdrCost = getHeaderReserve(node);
-      remainingBudget = Math.max(0, remainingBudget - effSkelTokens - Math.min(remainingBudget, hdrCost));
+      const openCost = getFileOpenReserve(node);
+      remainingBudget = Math.max(0, remainingBudget - effSkelTokens - BLOCK_WRAPPER_RESERVE - openCost - Math.min(remainingBudget, hdrCost));
+      openedFiles.add(node.fileId);
       if (hdrCost > 0) headerChargedFileIds.add(node.fileId);
       reason = eng.reasonManualSkeleton;
     } else if (!isCoveredByFullParent(node)) {
@@ -1442,6 +1411,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         else if (role === 'test') testBudgetUsed += cost;
       };
       const hdrCost = getHeaderReserve(node);
+      const openCost = getFileOpenReserve(node);
       const canConsumePeripheral = (cost: number) =>
         !peripheral || peripheralBudgetUsed + cost + hdrCost <= peripheralBudgetCap;
       const recordPeripheral = (cost: number) => {
@@ -1449,54 +1419,88 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       };
 
       if (isFocal) {
-        if (effRawTokens <= remainingBudget || remainingBudget === budgetTokens - packetOverheadTokens) {
+        const blockFullCost = effRawTokens + BLOCK_WRAPPER_RESERVE + openCost;
+        const shouldTrackBudgetNotice = !isCappedData && !isUnnamedData;
+        if (shouldTrackBudgetNotice) {
+          focalRequiredTokens += effRawTokens + BLOCK_WRAPPER_RESERVE + openCost + hdrCost;
+        }
+        if (blockFullCost <= remainingBudget) {
           tier = 'full';
-          remainingBudget = Math.max(0, remainingBudget - effRawTokens);
+          remainingBudget = Math.max(0, remainingBudget - blockFullCost);
+          openedFiles.add(node.fileId);
           if (hdrCost > 0 && hdrCost <= remainingBudget) {
             remainingBudget -= hdrCost;
             headerChargedFileIds.add(node.fileId);
           }
           recordRoleBudget(effRawTokens);
           reason = eng.reasonFocalFull;
-        } else if (effSkelTokens <= remainingBudget) {
-          tier = 'skeleton';
-          remainingBudget = Math.max(0, remainingBudget - effSkelTokens);
-          if (hdrCost > 0 && hdrCost <= remainingBudget) {
-            remainingBudget -= hdrCost;
-            headerChargedFileIds.add(node.fileId);
-          }
-          recordRoleBudget(effSkelTokens);
-          reason = eng.reasonFocalSkeleton;
         } else {
-          tier = 'map';
-          remainingBudget = Math.max(0, remainingBudget - node.mapTokens);
-          recordRoleBudget(node.mapTokens);
-          reason = eng.reasonFocalMap;
+          // Strict budget guardrail: fold overflowing focal content cleanly within remainingBudget
+          if (shouldTrackBudgetNotice) focalFolded = true;
+          const availForFold = remainingBudget - openCost - BLOCK_WRAPPER_RESERVE;
+          if (!isCappedData && !configWindowByNodeId.has(node.id) && availForFold >= 60) {
+            const folded = sliceFocalWindow(node.fullCode, node.startLine, queryTerms, availForFold);
+            const foldedCost = folded.tokens + openCost + BLOCK_WRAPPER_RESERVE;
+            if (foldedCost <= remainingBudget) {
+              configWindowByNodeId.set(node.id, folded);
+              tier = 'full';
+              customInjectedTokens = folded.tokens;
+              remainingBudget = Math.max(0, remainingBudget - foldedCost);
+              openedFiles.add(node.fileId);
+              if (hdrCost > 0 && hdrCost <= remainingBudget) {
+                remainingBudget -= hdrCost;
+                headerChargedFileIds.add(node.fileId);
+              }
+              recordRoleBudget(folded.tokens);
+              reason = `${eng.reasonFocalFull} (folded to fit budget)`;
+            }
+          }
+          if (tier === 'excluded') {
+            const skelTotalCost = effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost;
+            if (skelTotalCost <= remainingBudget) {
+              tier = 'skeleton';
+              remainingBudget = Math.max(0, remainingBudget - skelTotalCost);
+              openedFiles.add(node.fileId);
+              if (hdrCost > 0 && hdrCost <= remainingBudget) {
+                remainingBudget -= hdrCost;
+                headerChargedFileIds.add(node.fileId);
+              }
+              recordRoleBudget(effSkelTokens);
+              reason = eng.reasonFocalSkeleton;
+            } else if (node.mapTokens + 16 <= remainingBudget) {
+              tier = 'map';
+              remainingBudget = Math.max(0, remainingBudget - (node.mapTokens + 16));
+              recordRoleBudget(node.mapTokens);
+              reason = eng.reasonFocalMap;
+            }
+          }
         }
-      } else if (promotedParentClassIds.has(node.id) && effSkelTokens <= remainingBudget) {
+      } else if (promotedParentClassIds.has(node.id) && effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost <= remainingBudget) {
         tier = 'skeleton';
-        remainingBudget -= effSkelTokens;
+        remainingBudget -= effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost;
+        openedFiles.add(node.fileId);
         if (hdrCost > 0 && hdrCost <= remainingBudget) {
           remainingBudget -= hdrCost;
           headerChargedFileIds.add(node.fileId);
         }
         reason = eng.reasonHopSkeleton(1);
       } else if (hop !== null && hop <= maxHops) {
-        const totalSkelCost = effSkelTokens + hdrCost;
+        const totalSkelCost = effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost + hdrCost;
         if (totalSkelCost <= remainingBudget && canConsumeRoleBudget(effSkelTokens) && canConsumePeripheral(effSkelTokens)) {
           tier = 'skeleton';
           remainingBudget -= totalSkelCost;
+          openedFiles.add(node.fileId);
           if (hdrCost > 0) headerChargedFileIds.add(node.fileId);
           recordRoleBudget(effSkelTokens);
           recordPeripheral(effSkelTokens);
           reason = eng.reasonHopSkeleton(hop);
         } else if (
           !peripheral &&
-          node.mapTokens <= remainingBudget &&
+          node.mapTokens + 16 <= remainingBudget &&
           canConsumeRoleBudget(node.mapTokens)
         ) {
           tier = 'map';
-          remainingBudget = Math.max(0, remainingBudget - node.mapTokens);
+          remainingBudget = Math.max(0, remainingBudget - (node.mapTokens + 16));
           recordRoleBudget(node.mapTokens);
           reason = eng.reasonHopMap(hop);
         }
@@ -1507,11 +1511,12 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
             (node.exported || /^[A-Z][A-Z0-9_]+$/.test(node.name)) &&
             node.lineCount <= 25)) &&
         focalIds.some((fid) => nodeById.get(fid)?.fileId === node.fileId) &&
-        effSkelTokens + hdrCost <= remainingBudget &&
+        effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost + hdrCost <= remainingBudget &&
         canConsumePeripheral(effSkelTokens)
       ) {
         tier = 'skeleton';
-        remainingBudget -= effSkelTokens + hdrCost;
+        remainingBudget -= effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost + hdrCost;
+        openedFiles.add(node.fileId);
         if (hdrCost > 0) headerChargedFileIds.add(node.fileId);
         recordPeripheral(effSkelTokens);
         reason = eng.reasonSameFileType;
@@ -1520,13 +1525,15 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     }
 
     const injectedTokens =
-      tier === 'full'
-        ? effRawTokens
-        : tier === 'skeleton'
-          ? effSkelTokens
-          : tier === 'map'
-            ? node.mapTokens
-            : 0;
+      customInjectedTokens !== null
+        ? customInjectedTokens
+        : tier === 'full'
+          ? effRawTokens
+          : tier === 'skeleton'
+            ? effSkelTokens
+            : tier === 'map'
+              ? node.mapTokens
+              : 0;
 
     plansMap.set(node.id, {
       node,
@@ -1596,16 +1603,22 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     toolCallRecord = expansionResult.toolCallRecord;
   }
 
-  const autoExpandedSet = new Set(expandedIds);
-
-  for (const id of autoExpandedSet) {
+  const verifiedExpandedIds: string[] = [];
+  for (const id of expandedIds) {
     const plan = plansMap.get(id);
     if (!plan) continue;
+    if (isPureDataOrLockFile(plan.node.filePath)) continue;
+    const effRaw = getEffectiveRawTokens(plan.node);
+    const delta = Math.max(0, effRaw - plan.injectedTokens);
+    if (!hasManualOverride && delta > remainingBudget) continue;
+    remainingBudget = Math.max(0, remainingBudget - delta);
     plan.tier = 'full';
-    plan.injectedTokens = getEffectiveRawTokens(plan.node);
+    plan.injectedTokens = effRaw;
     plan.autoExpanded = true;
     plan.reason = eng.reasonAutoExpanded;
+    verifiedExpandedIds.push(id);
   }
+  expandedIds = verifiedExpandedIds;
 
   const nodePlans = nodes.map((n) => {
     const plan = plansMap.get(n.id)!;
@@ -1631,7 +1644,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   // State B: Non-empty query with 0 matches (and no manual overrides) -> warn agent & return repository file tree
   if (trimmedQuery !== '' && fullBlocks.length === 0 && skeletonBlocks.length === 0 && mapBlocks.length === 0) {
-    const treeLines = buildRepositoryFileTree(activeFiles, 1800);
+    const treeLines = buildRepositoryFileTree(activeFiles, Math.min(1800, Math.max(120, safeBudget - 120)));
     const packetSections: string[] = [
       `<context_slice mode="file_tree_zero_matches" version="${APP_VERSION.replace(/^v/, '')}"${excludedAttr} intent="${intent}" query="${escapeXmlAttr(query)}">`,
       `  <note>WARNING: 0 matches found for query "${escapeXmlText(query)}". Do NOT guess code from this file tree alone—pick valid file paths or symbol names from the tree below and call context_slice again.</note>`,
@@ -1673,6 +1686,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       autoExpandedNodeIds: [],
       autoExpansionToolCall: null,
       remainingBudgetForExpansion: budgetTokens,
+      budgetNotice: null,
     };
   }
 
@@ -1765,8 +1779,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   const headerByFile = new Map<string, { endLine: number; header: string }>();
   for (const fileId of seenFileIds) {
     if (stubDemotedByFileId.has(fileId)) continue;
+    if (!headerChargedFileIds.has(fileId)) continue;
     const file = fileById.get(fileId);
-    if (!file || PLAIN_TEXT_CONFIG_EXT_RE.test(file.path) || DOC_EXT_RE.test(file.path)) continue;
+    if (!file || PLAIN_TEXT_CONFIG_EXT_RE.test(file.path) || DOC_EXT_RE.test(file.path) || isPureDataOrLockFile(file.path)) continue;
     // Prevent duplicate header when a module skeleton starting at line 1 is already emitted
     const hasStart1ModuleSkel = skeletonBlocks.some(
       (p) => p.node.fileId === fileId && p.node.kind === 'module' && p.node.startLine === 1,
@@ -1783,7 +1798,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   for (const fileId of seenFileIds) {
     if (stubDemotedByFileId.has(fileId)) continue;
     const file = fileById.get(fileId);
-    if (!file || PLAIN_TEXT_CONFIG_EXT_RE.test(file.path) || DOC_EXT_RE.test(file.path)) continue;
+    if (!file || PLAIN_TEXT_CONFIG_EXT_RE.test(file.path) || DOC_EXT_RE.test(file.path) || isPureDataOrLockFile(file.path)) continue;
     if (!directCoreFileIds.has(fileId)) continue;
     const hasUnfullNode = nodePlans.some((p) => p.node.fileId === fileId && p.tier !== 'full');
     const ranges = coveredRangesByFile.get(fileId) ?? [];
@@ -1799,35 +1814,55 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         !ranges.some(([s, e]) => c.startLine >= s && c.endLine <= e),
     );
     if (uncoveredChunks.length > 0) {
-      footerByFile.set(fileId, {
-        startLine: uncoveredChunks[0].startLine,
-        endLine: uncoveredChunks[uncoveredChunks.length - 1].endLine,
-        footer: uncoveredChunks.map((c) => c.text).join('\n'),
-        chunks: uncoveredChunks,
-      });
+      const ftrText = uncoveredChunks.map((c) => c.text).join('\n');
+      const ftrCost = estimateTokens(ftrText) + 14;
+      if (ftrCost <= remainingBudget) {
+        remainingBudget -= ftrCost;
+        footerByFile.set(fileId, {
+          startLine: uncoveredChunks[0].startLine,
+          endLine: uncoveredChunks[uncoveredChunks.length - 1].endLine,
+          footer: ftrText,
+          chunks: uncoveredChunks,
+        });
+      }
     }
   }
 
-  const packetSections: string[] = [];
-  packetSections.push(
-    `<context_slice mode="progressive-structural-slice" version="${APP_VERSION.replace(/^v/, '')}"${excludedAttr} budget="${budgetTokens}" intent="${intent}">`,
-  );
+  interface RenderableFileEntry {
+    fileId: string;
+    file: CodeFile;
+    stubWinner?: string;
+    hdr?: { endLine: number; header: string };
+    ftr?: { startLine: number; endLine: number; footer: string; chunks: FileFooterChunk[] };
+    blocks: Array<{
+      kind: 'skeleton' | 'full';
+      plan: ComputedNodePlan;
+      body: string;
+      linesAttr: string;
+      ranges: Array<[number, number]>;
+      scoreAttr: string;
+      defStrengthAttr: string;
+      tagAttr: string;
+      noteAttr: string;
+    }>;
+  }
 
+  const renderableFiles: RenderableFileEntry[] = [];
   for (const fileId of seenFileIds) {
     const file = fileById.get(fileId);
     if (!file) continue;
     if (stubDemotedByFileId.has(fileId)) {
-      const winner = stubDemotedByFileId.get(fileId)!;
-      const stubLine = Math.max(1, file.lineCount);
-      packetSections.push(`  <file path="${escapeXmlAttr(file.path)}" total_lines="${file.lineCount}" shown_lines="1-1">`);
-      packetSections.push(`    <stub path="${escapeXmlAttr(file.path)}" note="${escapeXmlAttr(`near-duplicate of ${winner}`)}" lines="1-${stubLine}"/>`);
-      packetSections.push('  </file>');
+      renderableFiles.push({
+        fileId,
+        file,
+        stubWinner: stubDemotedByFileId.get(fileId)!,
+        blocks: [],
+      });
       continue;
     }
 
     const rawFileFulls = fullBlocks.filter((p) => p.node.fileId === fileId);
     const rawFileSkels0 = skeletonBlocks.filter((p) => p.node.fileId === fileId);
-    // Prevent duplicate lines in .md/doc files when both fenced symbol nodes and whole-file module exist
     const hasNonModuleFull = rawFileFulls.some((p) => p.node.kind !== 'module');
     const hasNonModuleAny = hasNonModuleFull || rawFileSkels0.some((p) => p.node.kind !== 'module');
     const hasModuleFull = rawFileFulls.some((p) => p.node.kind === 'module');
@@ -1856,38 +1891,12 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     const hdr = headerByFile.get(fileId);
     const ftr = footerByFile.get(fileId);
 
-    const shownRanges: Array<[number, number]> = [];
-    if (hdr) shownRanges.push([1, hdr.endLine]);
-    for (const p of fileFulls) {
-      const win = configWindowByNodeId.get(p.node.id);
-      if (win) shownRanges.push(...win.ranges);
-      else shownRanges.push([p.node.startLine, p.node.endLine]);
-    }
-    for (const p of fileSkels) {
-      const win = configWindowByNodeId.get(p.node.id);
-      if (win) shownRanges.push(...win.ranges);
-      else shownRanges.push([p.node.startLine, p.node.endLine]);
-    }
-    if (ftr) {
-      for (const c of ftr.chunks) shownRanges.push([c.startLine, c.endLine]);
-    }
-
-    const shownLinesAttr = formatShownLines(shownRanges);
-    packetSections.push(
-      `  <file path="${escapeXmlAttr(file.path)}" total_lines="${file.lineCount}" shown_lines="${shownLinesAttr}">`,
-    );
-
-    if (hdr) {
-      packetSections.push(`    <file_header lines="1-${hdr.endLine}">`);
-      packetSections.push(hdr.header);
-      packetSections.push('    </file_header>');
-    }
-
     const combinedBlocks = [
       ...fileSkels.map((p) => ({ kind: 'skeleton' as const, plan: p })),
       ...fileFulls.map((p) => ({ kind: 'full' as const, plan: p })),
     ].sort((a, b) => a.plan.node.startLine - b.plan.node.startLine);
 
+    const blocks: RenderableFileEntry['blocks'] = [];
     for (const entry of combinedBlocks) {
       const p = entry.plan;
       const win = configWindowByNodeId.get(p.node.id);
@@ -1913,48 +1922,256 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
             skelBody = buildPythonClassSkeleton(p.node.fullCode, p.node.startLine, expandedChildRanges);
           }
         }
-        const skelLinesAttr = win ? formatShownLines(win.ranges) : `${p.node.startLine}-${p.node.endLine}`;
-        packetSections.push(
-          `    <skeleton symbol="${escapeXmlAttr(p.node.name)}" lines="${skelLinesAttr}"${defStrengthAttr} note="${escapeXmlAttr(p.reason)}"${scoreAttr}>`,
-        );
-        packetSections.push(skelBody);
-        packetSections.push('    </skeleton>');
-      } else {
-        const tag = p.autoExpanded ? ' autoExpanded="true"' : '';
+        const ranges: Array<[number, number]> = win ? win.ranges : [[p.node.startLine, p.node.endLine]];
         const linesAttr = win ? formatShownLines(win.ranges) : `${p.node.startLine}-${p.node.endLine}`;
-        packetSections.push(
-          `    <focal symbol="${escapeXmlAttr(p.node.name)}" lines="${linesAttr}"${tag}${defStrengthAttr}${scoreAttr}>`,
-        );
-        packetSections.push(win ? win.windowedCode : p.node.fullCode);
-        packetSections.push('    </focal>');
+        blocks.push({
+          kind: 'skeleton',
+          plan: p,
+          body: skelBody,
+          linesAttr,
+          ranges,
+          scoreAttr,
+          defStrengthAttr,
+          tagAttr: '',
+          noteAttr: ` note="${escapeXmlAttr(p.reason)}"`,
+        });
+      } else {
+        const tagAttr = p.autoExpanded ? ' autoExpanded="true"' : '';
+        const ranges: Array<[number, number]> = win ? win.ranges : [[p.node.startLine, p.node.endLine]];
+        const linesAttr = win ? formatShownLines(win.ranges) : `${p.node.startLine}-${p.node.endLine}`;
+        blocks.push({
+          kind: 'full',
+          plan: p,
+          body: win ? win.windowedCode : p.node.fullCode,
+          linesAttr,
+          ranges,
+          scoreAttr,
+          defStrengthAttr,
+          tagAttr,
+          noteAttr: '',
+        });
       }
     }
 
-    if (ftr) {
-      packetSections.push(`    <file_footer lines="${ftr.startLine}-${ftr.endLine}">`);
-      packetSections.push(ftr.footer);
-      packetSections.push('    </file_footer>');
-    }
-
-    packetSections.push('  </file>');
+    renderableFiles.push({ fileId, file, hdr, ftr, blocks });
   }
 
-  if (mapBlocks.length > 0) {
-    packetSections.push('  <repo_symbol_map>');
-    for (const p of mapBlocks) {
-      const fTotal = fileById.get(p.node.fileId)?.lineCount ?? p.node.endLine;
+  let keptMapBlocks = [...mapBlocks];
+  const recommendedBudget =
+    focalRequiredTokens > budgetTokens
+      ? computeRecommendedBudget(focalRequiredTokens)
+      : budgetTokens;
+
+  const renderPacket = (withNoticePlaceholder: boolean): string => {
+    const packetSections: string[] = [];
+    packetSections.push(
+      `<context_slice mode="progressive-structural-slice" version="${APP_VERSION.replace(/^v/, '')}"${excludedAttr} budget="${budgetTokens}" intent="${intent}">`,
+    );
+    if (withNoticePlaceholder) {
+      const notice = formatBudgetNotice('__USED_VAL__', budgetTokens, focalRequiredTokens, recommendedBudget);
+      packetSections.push(`  <note>${escapeXmlText(notice)}</note>`);
+    }
+
+    for (const rf of renderableFiles) {
+      if (rf.stubWinner) {
+        const stubLine = Math.max(1, rf.file.lineCount);
+        packetSections.push(`  <file path="${escapeXmlAttr(rf.file.path)}" total_lines="${rf.file.lineCount}" shown_lines="1-1">`);
+        packetSections.push(`    <stub path="${escapeXmlAttr(rf.file.path)}" note="${escapeXmlAttr(`near-duplicate of ${rf.stubWinner}`)}" lines="1-${stubLine}"/>`);
+        packetSections.push('  </file>');
+        continue;
+      }
+      if (!rf.hdr && !rf.ftr && rf.blocks.length === 0) continue;
+
+      const shownRanges: Array<[number, number]> = [];
+      if (rf.hdr) shownRanges.push([1, rf.hdr.endLine]);
+      for (const blk of rf.blocks) shownRanges.push(...blk.ranges);
+      if (rf.ftr) {
+        for (const c of rf.ftr.chunks) shownRanges.push([c.startLine, c.endLine]);
+      }
+
+      const shownLinesAttr = formatShownLines(shownRanges);
       packetSections.push(
-        `    <file path="${escapeXmlAttr(p.node.filePath)}" total_lines="${fTotal}" shown_lines="${p.node.startLine}-${p.node.endLine}">`,
+        `  <file path="${escapeXmlAttr(rf.file.path)}" total_lines="${rf.file.lineCount}" shown_lines="${shownLinesAttr}">`,
       );
-      packetSections.push(`      ${p.node.kind} ${p.node.name}`);
-      packetSections.push('    </file>');
+      if (rf.hdr) {
+        packetSections.push(`    <file_header lines="1-${rf.hdr.endLine}">`);
+        packetSections.push(rf.hdr.header);
+        packetSections.push('    </file_header>');
+      }
+      for (const blk of rf.blocks) {
+        if (blk.kind === 'skeleton') {
+          packetSections.push(
+            `    <skeleton symbol="${escapeXmlAttr(blk.plan.node.name)}" lines="${blk.linesAttr}"${blk.defStrengthAttr}${blk.noteAttr}${blk.scoreAttr}>`,
+          );
+          packetSections.push(blk.body);
+          packetSections.push('    </skeleton>');
+        } else {
+          packetSections.push(
+            `    <focal symbol="${escapeXmlAttr(blk.plan.node.name)}" lines="${blk.linesAttr}"${blk.tagAttr}${blk.defStrengthAttr}${blk.scoreAttr}>`,
+          );
+          packetSections.push(blk.body);
+          packetSections.push('    </focal>');
+        }
+      }
+      if (rf.ftr) {
+        packetSections.push(`    <file_footer lines="${rf.ftr.startLine}-${rf.ftr.endLine}">`);
+        packetSections.push(rf.ftr.footer);
+        packetSections.push('    </file_footer>');
+      }
+      packetSections.push('  </file>');
     }
-    packetSections.push('  </repo_symbol_map>');
+
+    if (keptMapBlocks.length > 0) {
+      packetSections.push('  <repo_symbol_map>');
+      for (const p of keptMapBlocks) {
+        const fTotal = fileById.get(p.node.fileId)?.lineCount ?? p.node.endLine;
+        packetSections.push(
+          `    <file path="${escapeXmlAttr(p.node.filePath)}" total_lines="${fTotal}" shown_lines="${p.node.startLine}-${p.node.endLine}">`,
+        );
+        packetSections.push(`      ${p.node.kind} ${p.node.name}`);
+        packetSections.push('    </file>');
+      }
+      packetSections.push('  </repo_symbol_map>');
+    }
+
+    packetSections.push('</context_slice>');
+    return packetSections.join('\n');
+  };
+
+  let showBudgetNotice = focalFolded && !hasManualOverride && budgetTokens > 0 && focalRequiredTokens > budgetTokens;
+  let assembledPacket = renderPacket(showBudgetNotice);
+  let totalInjectedTokens = estimateTokens(assembledPacket);
+
+  // Post-assembly hard budget guardrail: trim peripheral sections or re-fold focal if XML exceeds budgetTokens
+  if (!hasManualOverride && budgetTokens > 0 && totalInjectedTokens > budgetTokens) {
+    let guard = 0;
+    while (totalInjectedTokens > budgetTokens && guard < 120) {
+      guard++;
+      let trimmed = false;
+      if (keptMapBlocks.length > 0) {
+        const dropCount = Math.max(1, Math.ceil(keptMapBlocks.length / 2));
+        keptMapBlocks.splice(keptMapBlocks.length - dropCount, dropCount);
+        trimmed = true;
+      }
+      if (!trimmed) {
+        for (let fi = renderableFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderableFiles[fi].ftr) {
+            renderableFiles[fi].ftr = undefined;
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderableFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderableFiles[fi].hdr && !renderableFiles[fi].blocks.some((b) => b.plan.isFocal)) {
+            renderableFiles[fi].hdr = undefined;
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderableFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          const idx = renderableFiles[fi].blocks.findIndex((b) => b.kind === 'skeleton' && !b.plan.isFocal);
+          if (idx !== -1) {
+            renderableFiles[fi].blocks.splice(idx, 1);
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderableFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          const idx = renderableFiles[fi].blocks.findIndex((b) => !b.plan.isFocal);
+          if (idx !== -1) {
+            renderableFiles[fi].blocks.splice(idx, 1);
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderableFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderableFiles[fi].hdr) {
+            renderableFiles[fi].hdr = undefined;
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderableFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          const blocksRef = renderableFiles[fi].blocks;
+          if (blocksRef.length > 1) {
+            const removed = blocksRef.pop()!;
+            if (removed.plan.isFocal) focalFolded = true;
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        // Last resort: fold largest focal block further so final XML fits strictly inside budgetTokens
+        let largestRfIdx = -1;
+        let largestBlkIdx = -1;
+        let largestTk = 0;
+        for (let fi = 0; fi < renderableFiles.length; fi++) {
+          for (let bi = 0; bi < renderableFiles[fi].blocks.length; bi++) {
+            const tk = estimateTokens(renderableFiles[fi].blocks[bi].body);
+            if (tk > largestTk) {
+              largestTk = tk;
+              largestRfIdx = fi;
+              largestBlkIdx = bi;
+            }
+          }
+        }
+        if (largestRfIdx !== -1 && largestTk > 48) {
+          const blk = renderableFiles[largestRfIdx].blocks[largestBlkIdx];
+          const overage = totalInjectedTokens - budgetTokens;
+          const targetTk = Math.max(48, largestTk - overage - 48);
+          if (targetTk < largestTk) {
+            const folded = sliceFocalWindow(blk.body, blk.ranges[0]?.[0] ?? blk.plan.node.startLine, queryTerms, targetTk);
+            if (folded.tokens < largestTk) {
+              blk.body = folded.windowedCode;
+              blk.ranges = folded.ranges;
+              blk.linesAttr = formatShownLines(folded.ranges);
+              if (blk.plan.isFocal && !isPureDataOrLockFile(blk.plan.node.filePath)) {
+                focalFolded = true;
+                if (focalRequiredTokens === 0) focalRequiredTokens = blk.plan.node.rawTokens + 38;
+              }
+              trimmed = true;
+            }
+          }
+        }
+      }
+      if (!trimmed && renderableFiles.length > 1) {
+        const droppedFile = renderableFiles.pop()!;
+        if (droppedFile.blocks.some((b) => b.plan.isFocal && !isPureDataOrLockFile(droppedFile.file.path))) {
+          focalFolded = true;
+          if (focalRequiredTokens === 0) {
+            focalRequiredTokens = droppedFile.blocks.reduce((acc, b) => acc + b.plan.node.rawTokens + 38, 0);
+          }
+        }
+        trimmed = true;
+      }
+      if (!trimmed) break;
+      showBudgetNotice = focalFolded && !hasManualOverride && budgetTokens > 0 && focalRequiredTokens > budgetTokens;
+      assembledPacket = renderPacket(showBudgetNotice);
+      totalInjectedTokens = estimateTokens(assembledPacket);
+    }
   }
 
-  packetSections.push('</context_slice>');
-  const assembledPacket = packetSections.join('\n');
-  const totalInjectedTokens = estimateTokens(assembledPacket);
+  let budgetNotice: ContextAssemblyResult['budgetNotice'] = null;
+  if (showBudgetNotice) {
+    const recBudget = computeRecommendedBudget(focalRequiredTokens);
+    const stabilize1 = assembledPacket.replace('__USED_VAL__', String(totalInjectedTokens));
+    const tk1 = estimateTokens(stabilize1);
+    assembledPacket = assembledPacket.replace('__USED_VAL__', String(tk1));
+    totalInjectedTokens = estimateTokens(assembledPacket);
+    budgetNotice = {
+      exceeded: true,
+      usedTokens: totalInjectedTokens,
+      budgetTokens,
+      requiredTokens: focalRequiredTokens,
+      recommendedBudget: recBudget,
+      message: formatBudgetNotice(totalInjectedTokens, budgetTokens, focalRequiredTokens, recBudget),
+    };
+  }
 
   const codeReductionPercent =
     totalRawTokens > 0
@@ -2011,5 +2228,6 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     autoExpandedNodeIds: expandedIds,
     autoExpansionToolCall: toolCallRecord,
     remainingBudgetForExpansion,
+    budgetNotice,
   };
 }

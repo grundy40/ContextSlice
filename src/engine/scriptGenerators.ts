@@ -403,6 +403,42 @@ function findBraceEnd(lines, startIdx) {
   return startIdx + endRel;
 }
 
+function findKotlinExprEndLine(lines, startIdx) {
+  let paren = 0, bracket = 0, brace = 0, seenEq = false;
+  const maxScan = Math.min(lines.length - 1, startIdx + 40);
+  for (let i = startIdx; i <= maxScan; i++) {
+    const clean = lines[i]
+      .replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""')
+      .replace(/\/\/.*$/, '');
+    for (let k = 0; k < clean.length; k++) {
+      const ch = clean[k];
+      if (ch === '(') paren++;
+      else if (ch === ')') paren = Math.max(0, paren - 1);
+      else if (ch === '[') bracket++;
+      else if (ch === ']') bracket = Math.max(0, bracket - 1);
+      else if (ch === '{') brace++;
+      else if (ch === '}') brace = Math.max(0, brace - 1);
+      else if (ch === '=' && paren === 0 && bracket === 0 && brace === 0) seenEq = true;
+    }
+    const t = clean.trim();
+    if (
+      paren === 0 &&
+      bracket === 0 &&
+      brace === 0 &&
+      seenEq &&
+      t !== '' &&
+      !t.endsWith('=') &&
+      !t.endsWith(',') &&
+      !t.endsWith('.') &&
+      !t.endsWith('->') &&
+      !t.endsWith('(')
+    ) {
+      return i;
+    }
+  }
+  return maxScan;
+}
+
 function extractBlocks(code, ext, fileName) {
   const e = (ext || '').toLowerCase();
   const targetName = fileName || ('file' + e);
@@ -410,7 +446,7 @@ function extractBlocks(code, ext, fileName) {
   if (DOC_EXT_RE.test(extOrName)) {
     return extractMarkdownFencedBlocks(code, targetName, extractBlocks);
   }
-  if (PLAIN_TEXT_CONFIG_EXT_RE.test(extOrName)) {
+  if (PLAIN_TEXT_CONFIG_EXT_RE.test(extOrName) || isPureDataOrLockFile(targetName)) {
     const cfgLines = code.split('\n');
     const name = path.basename(targetName);
     const skeleton = cfgLines.length > 25 ? cfgLines.slice(0, 20).join('\n') + '\n/* ... ' + (cfgLines.length - 20) + ' lines folded ... */' : code;
@@ -423,6 +459,7 @@ function extractBlocks(code, ext, fileName) {
   const lines = code.split('\n');
   const blocks = [];
   let prevTopEndLine = 0;
+  const jvmTypeStack = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -544,25 +581,84 @@ function extractBlocks(code, ext, fileName) {
     }
 
     if (e === '.java' || e === '.kt' || e === '.kts' || e === '.cs') {
-      m = line.match(/^(?:\s)*(?:public|private|protected|internal|static|final|async|override|abstract|default|native|synchronized|\s)+[\w<>\[\],\s]+\s+([A-Za-z0-9_]+)\s*\(/);
-      if (!m) {
-        m = line.match(/^(?:\s)*(?:public|private|protected|internal|static|final|abstract|\s)*(class|interface|record|enum|struct)\s+([A-Za-z0-9_]+)/);
-        if (m) { kind = m[1]; name = m[2]; }
-      } else {
-        name = m[1]; kind = 'method';
+      while (jvmTypeStack.length > 0 && i > jvmTypeStack[jvmTypeStack.length - 1].endIdx) {
+        jvmTypeStack.pop();
       }
-      if (name) {
-        const end = findBraceEnd(lines, i);
-        const leading = extractLeadingDoc(lines, i + 1);
-        const actualStartLine = kind === 'method' ? leading.docStartLine : (leading.docStartLine > prevTopEndLine ? leading.docStartLine : i + 1);
-        const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
-        const full = lines.slice(actualStartLine - 1, end + 1).join('\n');
-        const declOffset = lines.slice(actualStartLine - 1, i).join('\n').length;
-        const sigIdx = full.indexOf('{', declOffset);
-        const skeleton = (sigIdx === -1 || end - i < 3) ? full : full.slice(0, sigIdx).trim() + ' { /* ... ' + (end - i - 1) + ' lines folded */ }';
-        blocks.push({ name, kind, startLine: actualStartLine, endLine: end + 1, full, skeleton, docComment });
-        if (kind !== 'class') i = end;
-        continue;
+      const isKt = e === '.kt' || e === '.kts';
+      const modPrefix = '(?:(?:public|private|protected|internal|static|final|abstract|override|virtual|async|sealed|data|open|inner|value|inline|noinline|crossinline|operator|infix|tailrec|suspend|expect|actual|annotation|synchronized|native|default|external|transient|volatile)[ \\t]+)*';
+      const typeRe = new RegExp('^([ \\t]*)' + modPrefix + '(class|interface|enum|record|struct|object)(?:[ \\t]+([A-Za-z_][A-Za-z0-9_]*))?');
+      const ktFunRe = new RegExp('^([ \\t]*)' + modPrefix + 'fun[ \\t]+(?:<[^>]+>[ \\t]+)?(?:[A-Za-z_][A-Za-z0-9_.<>, ?]*\\.)?([A-Za-z_][A-Za-z0-9_]*)[ \\t]*\\(');
+      const jvMethodRe = new RegExp('^([ \\t]*)' + modPrefix + '(?:<[^>]+>[ \\t]+)?[A-Za-z_][A-Za-z0-9_<>,\\[\\]?]*[ \\t]+([A-Za-z_][A-Za-z0-9_]*)[ \\t]*\\(');
+      const jvmCtrlRe = /^(if|else|for|while|switch|when|catch|return|sizeof|typeof|do|try)$/;
+
+      let rawName = '';
+      let isTypeDecl = false;
+      const tm = !trimmed.startsWith('return ') ? line.match(typeRe) : null;
+      if (tm) {
+        isTypeDecl = true;
+        const kw = tm[2];
+        kind = kw === 'interface' ? 'interface' : kw === 'class' ? 'class' : 'type';
+        rawName = tm[3] || (kw === 'object' ? 'Companion' : '');
+      } else if (isKt) {
+        const km = line.match(ktFunRe);
+        if (km) {
+          kind = 'function';
+          rawName = km[2];
+        }
+      } else {
+        const jm = line.match(jvMethodRe);
+        if (jm) {
+          kind = 'method';
+          rawName = jm[2];
+        }
+      }
+
+      if (rawName && !jvmCtrlRe.test(rawName)) {
+        // Verify declaration actually opens a body '{' or Kotlin single-expression '='
+        let hasBrace = false;
+        let hasKtExprEq = false;
+        let endedWithSemi = false;
+        let pDepth = 0;
+        const sigText = lines.slice(i, Math.min(lines.length, i + 12)).join('\n');
+        const sigClean = maskCommentsAndStrings(sigText);
+        for (let pos = 0; pos < sigClean.length; pos++) {
+          const ch = sigClean[pos];
+          if (ch === '(') pDepth++;
+          else if (ch === ')') pDepth = Math.max(0, pDepth - 1);
+          else if (ch === '{' && pDepth === 0) { hasBrace = true; break; }
+          else if (ch === ';' && pDepth === 0) { endedWithSemi = true; break; }
+          else if (isKt && !isTypeDecl && ch === '=' && sigClean[pos + 1] !== '=' && pDepth === 0) {
+            hasKtExprEq = true;
+            break;
+          }
+        }
+        if ((hasBrace || hasKtExprEq) && !endedWithSemi) {
+          const end = hasBrace ? findBraceEnd(lines, i) : findKotlinExprEndLine(lines, i);
+          const leading = extractLeadingDoc(lines, i + 1);
+          const enclosing = jvmTypeStack.length > 0 ? jvmTypeStack[jvmTypeStack.length - 1] : null;
+          if (isTypeDecl) {
+            name = rawName;
+            jvmTypeStack.push({ name: rawName, endIdx: end });
+          } else if (enclosing && i <= enclosing.endIdx) {
+            kind = 'method';
+            name = enclosing.name + '.' + rawName;
+          } else {
+            name = rawName;
+          }
+          const actualStartLine = isTypeDecl
+            ? (leading.docStartLine > prevTopEndLine ? leading.docStartLine : i + 1)
+            : leading.docStartLine;
+          const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
+          const full = lines.slice(actualStartLine - 1, end + 1).join('\n');
+          const declOffset = lines.slice(actualStartLine - 1, i).join('\n').length;
+          const sigIdx = full.indexOf('{', declOffset);
+          const skeleton = (kind === 'interface' || sigIdx === -1 || end - i < 3)
+            ? full
+            : full.slice(0, sigIdx).trim() + ' { /* ... ' + (end - i - 1) + ' lines folded */ }';
+          blocks.push({ name, kind, startLine: actualStartLine, endLine: end + 1, full, skeleton, docComment });
+          if (!isTypeDecl) i = end;
+          continue;
+        }
       }
     }
 
@@ -649,7 +745,22 @@ function extractBlocks(code, ext, fileName) {
 
 const SHARED_SLICER_HELPERS_SOURCE = String.raw`
 const PLAIN_TEXT_CONFIG_EXT_RE = /\.(json|jsonc|json5|yaml|yml|toml|ini|cfg|conf|xml|properties|txt)$/i;
+const PURE_DATA_EXT_RE = /\.(json|jsonc|json5|csv|tsv|yaml|yml|toml|xml|ini|cfg|conf|properties|lock|ndjson|jsonl)$/i;
+const LOCKFILE_NAME_RE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum|Podfile\.lock|packages\.lock\.json|flake\.lock)$/i;
 const HTML_EXT_RE = /\.(html?|xhtml)$/i;
+function isPureDataOrLockFile(filePath) {
+  const norm = String(filePath || '').replace(/\\/g, '/');
+  return PURE_DATA_EXT_RE.test(norm) || LOCKFILE_NAME_RE.test(norm);
+}
+function doesQueryNameDataFile(query, filePath) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q || !isPureDataOrLockFile(filePath)) return false;
+  const norm = String(filePath || '').replace(/\\/g, '/').toLowerCase();
+  const fileBase = norm.split('/').pop() || norm;
+  const fileStem = fileBase.replace(/\.[^.]+$/, '');
+  const tokens = q.match(/[\p{L}\p{M}\p{N}_.-]+/gu) || [];
+  return tokens.some((tok) => tok === fileBase || (fileStem.length >= 3 && (tok === fileStem || fileBase.includes(tok))));
+}
 const EN_CONVERSATIONAL_STOPWORDS = new Set([
   'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'am',
   'to', 'of', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'as', 'into', 'about',
@@ -1065,9 +1176,251 @@ function formatOutlineSignature(block) {
 
 function finalizeContextSliceUsed(xmlText) {
   if (!xmlText) return xmlText;
-  const normalized = xmlText.replace(' used="__USED__"', ' used="0"');
-  const tk = estimateTokens(normalized);
-  return xmlText.replace(' used="__USED__"', ' used="' + tk + '"');
+  const normalized = xmlText.replace(' used="__USED__"', ' used="0"').replace(/__USED_VAL__/g, '0');
+  const tk1 = estimateTokens(normalized);
+  const pass1 = xmlText.replace(' used="__USED__"', ' used="' + tk1 + '"').replace(/__USED_VAL__/g, String(tk1));
+  const tk2 = estimateTokens(pass1);
+  if (tk2 === tk1) return pass1;
+  return xmlText.replace(' used="__USED__"', ' used="' + tk2 + '"').replace(/__USED_VAL__/g, String(tk2));
+}
+
+function clampSingleLineLength(line, maxChars = 280) {
+  if (!line || line.length <= maxChars) return line;
+  return line.slice(0, maxChars) + ' ... [truncated ' + (line.length - maxChars) + ' chars]';
+}
+
+function sliceDataFileWindow(content, queryTerms, radius = 4, maxTokens = 320, maxWindows = 3) {
+  const text = String(content || '');
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const totalLines = Math.max(1, lines.length);
+  const rawTk = estimateTokens(text);
+
+  if (totalLines <= 100 && rawTk <= Math.max(maxTokens, 500)) {
+    return {
+      windowedCode: text,
+      ranges: [[1, totalLines]],
+      tokens: rawTk,
+      isFolded: false
+    };
+  }
+
+  const effMaxTokens = Math.max(80, maxTokens);
+  const effRadius = Math.max(1, Math.min(5, radius));
+  const matchedLines = [];
+  if (queryTerms && queryTerms.length > 0) {
+    for (let i = 0; i < lines.length; i++) {
+      const lower = lines[i].toLowerCase();
+      if (queryTerms.some((t) => lower.includes(t))) {
+        matchedLines.push(i + 1);
+        if (matchedLines.length >= maxWindows * 3) break;
+      }
+    }
+  }
+
+  const pickedCenters = [];
+  for (const ln of matchedLines) {
+    if (pickedCenters.some((c) => Math.abs(c - ln) <= effRadius * 2)) continue;
+    pickedCenters.push(ln);
+    if (pickedCenters.length >= maxWindows) break;
+  }
+
+  const rawRanges = pickedCenters.length > 0
+    ? pickedCenters.map((ln) => [Math.max(1, ln - effRadius), Math.min(totalLines, ln + effRadius)])
+    : [[1, Math.min(totalLines, 12)]];
+
+  const merged = mergeLineRanges(rawRanges);
+  const parts = [];
+  const usedRanges = [];
+  let accTokens = 0;
+  const contentBudget = Math.max(50, effMaxTokens - 32);
+
+  for (let idx = 0; idx < merged.length; idx++) {
+    const s = merged[idx][0];
+    const e = merged[idx][1];
+    const sliceLines = [];
+    let endWritten = s - 1;
+    for (let ln = s; ln <= e; ln++) {
+      const candidate = clampSingleLineLength(lines[ln - 1] || '', 280);
+      const tk = estimateTokens(candidate);
+      if (accTokens + tk > contentBudget && sliceLines.length > 0) break;
+      sliceLines.push(candidate);
+      accTokens += tk;
+      endWritten = ln;
+    }
+    if (sliceLines.length === 0) break;
+    if (idx > 0 && usedRanges.length > 0) {
+      const prevEnd = usedRanges[usedRanges.length - 1][1];
+      if (s > prevEnd + 1) parts.push('// ... lines ' + (prevEnd + 1) + '-' + (s - 1) + ' omitted ...');
+    }
+    parts.push(sliceLines.join('\n'));
+    usedRanges.push([s, endWritten]);
+    if (accTokens >= contentBudget) break;
+  }
+
+  if (usedRanges.length === 0 && lines.length > 0) {
+    parts.push(clampSingleLineLength(lines[0], Math.max(80, Math.min(240, effMaxTokens * 2))));
+    usedRanges.push([1, 1]);
+  }
+  const lastShown = usedRanges.length > 0 ? usedRanges[usedRanges.length - 1][1] : 0;
+  if (lastShown < totalLines) {
+    parts.push('// ... ' + (totalLines - lastShown) + ' more data lines omitted (pure data file capped) ...');
+  }
+
+  let windowedCode = parts.join('\n');
+  let tk = estimateTokens(windowedCode);
+  if (tk > effMaxTokens) {
+    const outLines = windowedCode.split('\n');
+    while (outLines.length > 1 && estimateTokens(outLines.join('\n')) > effMaxTokens) {
+      outLines.pop();
+    }
+    windowedCode = outLines.join('\n');
+    tk = estimateTokens(windowedCode);
+  }
+
+  return {
+    windowedCode,
+    ranges: usedRanges.length > 0 ? usedRanges : [[1, 1]],
+    tokens: tk,
+    isFolded: lastShown < totalLines || (usedRanges.length > 0 && usedRanges[0][0] > 1)
+  };
+}
+
+function sliceFocalWindow(fullCode, startLine, queryTerms, maxTokens) {
+  const text = String(fullCode || '');
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const fullEndLine = startLine + Math.max(0, lines.length - 1);
+  const rawTk = estimateTokens(text);
+
+  if (rawTk <= maxTokens || lines.length <= 4) {
+    return {
+      windowedCode: text,
+      ranges: [[startLine, fullEndLine]],
+      tokens: rawTk,
+      isFolded: false
+    };
+  }
+
+  const effMaxTokens = Math.max(60, maxTokens);
+  const headerBudget = Math.max(40, Math.min(Math.floor(effMaxTokens * 0.28), 320));
+  const maxHeaderLines = Math.min(lines.length, 18);
+  let headerEndRel = 0;
+  let headerTk = 0;
+  let seenDeclLine = false;
+  for (let i = 0; i < maxHeaderLines; i++) {
+    const lt = lines[i].trim();
+    const tk = estimateTokens(lines[i]);
+    if (headerTk + tk > headerBudget && i > 0) break;
+    headerTk += tk;
+    headerEndRel = i;
+    if (lt && !lt.startsWith('//') && !lt.startsWith('#') && !lt.startsWith('/*') && !lt.startsWith('*') && !lt.startsWith('@')) {
+      seenDeclLine = true;
+      if (lt.includes('{') || lt.endsWith(':') || lt.endsWith(')')) break;
+    }
+    if (seenDeclLine && i >= 6) break;
+  }
+
+  const scoredBody = [];
+  const declHintRe = /^\s*(?:public|private|protected|internal|override|suspend|open|inline|async|export|def|func|fn|fun|function|class|struct)\b/;
+  for (let i = headerEndRel + 1; i < lines.length; i++) {
+    const raw = lines[i];
+    if (!raw.trim()) continue;
+    const lower = raw.toLowerCase();
+    let sc = 0;
+    for (const term of queryTerms || []) {
+      if (lower.includes(term)) sc += 3;
+    }
+    if (sc > 0 && declHintRe.test(raw)) sc += 2;
+    if (sc > 0) scoredBody.push({ relIdx: i, score: sc });
+  }
+
+  scoredBody.sort((a, b) => b.score - a.score || a.relIdx - b.relIdx);
+  const radius = effMaxTokens >= 1800 ? 10 : effMaxTokens >= 800 ? 6 : 3;
+  const maxHitCenters = effMaxTokens >= 1800 ? 6 : effMaxTokens >= 800 ? 4 : 2;
+  const pickedCenters = [];
+  for (const cand of scoredBody) {
+    if (pickedCenters.some((c) => Math.abs(c - cand.relIdx) < radius * 2 + 2)) continue;
+    pickedCenters.push(cand.relIdx);
+    if (pickedCenters.length >= maxHitCenters) break;
+  }
+
+  const rawRanges = [[startLine, startLine + headerEndRel]];
+  if (pickedCenters.length > 0) {
+    for (const c of pickedCenters) {
+      rawRanges.push([
+        startLine + Math.max(headerEndRel + 1, c - radius),
+        startLine + Math.min(lines.length - 1, c + radius)
+      ]);
+    }
+  } else if (headerEndRel + 1 < lines.length) {
+    const fallbackEnd = Math.min(lines.length - 1, headerEndRel + Math.max(4, radius * 2));
+    rawRanges.push([startLine + headerEndRel + 1, startLine + fallbackEnd]);
+  }
+
+  const merged = mergeLineRanges(rawRanges);
+  const bodyTokenLimit = Math.max(40, effMaxTokens - 42);
+  const parts = [];
+  const usedRanges = [];
+  let accTokens = 0;
+
+  for (let idx = 0; idx < merged.length; idx++) {
+    const s = merged[idx][0];
+    const e = merged[idx][1];
+    const sliceLines = [];
+    let endWritten = s - 1;
+    for (let absLn = s; absLn <= e; absLn++) {
+      const lineStr = lines[absLn - startLine];
+      if (lineStr === undefined) break;
+      const tk = estimateTokens(lineStr);
+      if (accTokens + tk > bodyTokenLimit && (idx > 0 || sliceLines.length > 0)) break;
+      sliceLines.push(lineStr);
+      accTokens += tk;
+      endWritten = absLn;
+    }
+    if (sliceLines.length === 0) continue;
+    if (usedRanges.length > 0) {
+      const prevEnd = usedRanges[usedRanges.length - 1][1];
+      if (s > prevEnd + 1) {
+        parts.push('// ... lines ' + (prevEnd + 1) + '-' + (s - 1) + ' omitted (folded to fit budget) ...');
+      }
+    }
+    parts.push(sliceLines.join('\n'));
+    usedRanges.push([s, endWritten]);
+    if (accTokens >= bodyTokenLimit) break;
+  }
+
+  const lastWritten = usedRanges.length > 0 ? usedRanges[usedRanges.length - 1][1] : startLine + headerEndRel;
+  if (lastWritten < fullEndLine) {
+    parts.push('// ... lines ' + (lastWritten + 1) + '-' + fullEndLine + ' omitted (folded to fit budget) ...');
+  }
+
+  let windowedCode = parts.join('\n');
+  let tk = estimateTokens(windowedCode);
+  if (tk > effMaxTokens) {
+    const outLines = windowedCode.split('\n');
+    while (outLines.length > 1 && estimateTokens(outLines.join('\n')) > effMaxTokens) {
+      outLines.pop();
+    }
+    windowedCode = outLines.join('\n');
+    tk = estimateTokens(windowedCode);
+  }
+
+  return {
+    windowedCode,
+    ranges: usedRanges.length > 0 ? usedRanges : [[startLine, Math.min(fullEndLine, startLine + headerEndRel)]],
+    tokens: tk,
+    isFolded: true
+  };
+}
+
+function computeRecommendedBudget(requiredTokens) {
+  if (requiredTokens <= 0) return 1000;
+  const buffered = Math.ceil(requiredTokens * 1.05);
+  if (buffered >= 4000) return Math.ceil(buffered / 1000) * 1000;
+  return Math.ceil(buffered / 500) * 500;
+}
+
+function formatBudgetNotice(usedTokenDisplay, budget, requiredTokens, recommendedBudget) {
+  return '[Budget Notice] Focal content exceeds current budget (used: ' + usedTokenDisplay + ' / ' + budget + ', full focal context requires ~' + requiredTokens + ' tokens). Excess sections are folded. Re-run with budget >= ' + recommendedBudget + ' if full implementation details are required.';
 }
 
 function slicePlainTextConfigWindow(content, queryTerms) {
@@ -1141,6 +1494,7 @@ function classifyFileRole(filePath) {
   const norm = String(filePath || '').replace(/\\/g, '/');
   if (DOC_EXT_RE.test(norm) || DOC_PATH_RE.test(norm)) return 'doc';
   if (TEST_PATH_RE.test(norm)) return 'test';
+  if (isPureDataOrLockFile(norm)) return 'data';
   return 'source';
 }
 
@@ -2489,7 +2843,8 @@ function assembleContextSliceXml(opts) {
       ? estimateTokens(rawContent)
       : blocks.reduce((acc, b) => acc + (b.rawTk !== undefined ? b.rawTk : estimateTokens(b.full)), 0);
 
-    const fitsBudget = rawContent !== null && rawContent !== undefined && rawFileTk <= budget;
+    const isDataSingle = isPureDataOrLockFile(fp);
+    const fitsBudget = rawContent !== null && rawContent !== undefined && rawFileTk <= budget && !(isDataSingle && (totalLines > 100 || rawFileTk > 500));
     const fitsInline = !maxInlineChars || (rawContent !== null && rawContent !== undefined && rawContent.length <= maxInlineChars - 350);
 
     if (fitsBudget && fitsInline) {
@@ -2500,6 +2855,23 @@ function assembleContextSliceXml(opts) {
         '  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="' + (totalLines > 0 ? '1-' + totalLines : '1') + '">',
         '    <focal symbol="' + escapeXmlAttr(fileLabel) + '" lines="1-' + Math.max(1, totalLines) + '"' + parserAttr + '>',
         rawContent,
+        '    </focal>',
+        '  </file>',
+        '</context_slice>'
+      ].join('\n'));
+    }
+
+    if (isDataSingle && (totalLines > 100 || rawFileTk > 500)) {
+      const srcText = rawContent || (blocks[0] && blocks[0].full) || '';
+      const winData = sliceDataFileWindow(srcText, [], 4, Math.min(320, Math.max(80, budget - 80)), 3);
+      const shownStr = formatShownLines(winData.ranges);
+      const fileLabel = fp.split('/').pop() || fp || 'file';
+      return finalizeContextSliceUsed([
+        '<context_slice mode="single-file-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="__USED__" intent="text">',
+        '  <note>Pure data file exceeds 100 lines (' + totalLines + ' lines, ' + rawFileTk + ' tokens); capped to a compact preview window within budget.</note>',
+        '  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="' + shownStr + '">',
+        '    <focal symbol="' + escapeXmlAttr(fileLabel) + '" lines="' + shownStr + '">',
+        winData.windowedCode,
         '    </focal>',
         '  </file>',
         '</context_slice>'
@@ -2539,7 +2911,7 @@ function assembleContextSliceXml(opts) {
       ].join('\n'));
     }
 
-    const skipHdrSf = PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp);
+    const skipHdrSf = PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp) || isPureDataOrLockFile(fp);
     const hdrSf = !skipHdrSf ? fileHeaders.get(fp) : null;
     let showHdrSf = false;
     let hdrCost = 0;
@@ -2661,10 +3033,12 @@ function assembleContextSliceXml(opts) {
     const rel = b.filePath;
     const key = rel + ':' + b.startLine;
     const lineCount = Math.max(1, b.endLine - b.startLine + 1);
+    const isDataOrLock = isPureDataOrLockFile(rel);
     const isConfigFile = PLAIN_TEXT_CONFIG_EXT_RE.test(rel);
     const isDocExt = DOC_EXT_RE.test(rel);
     const isHtmlExt = HTML_EXT_RE.test(rel);
     const isHtmlSection = isHtmlExt && String(b.name || '').startsWith('<');
+    const origRawTk = b.rawTk !== undefined ? b.rawTk : estimateTokens(b.full);
     const defNames = extractBlockSymbolNames(b);
     const matchedDefNames = intent === 'symbol'
       ? defNames.filter((dn) => matchedSymbolTokensExact.has(dn))
@@ -2685,7 +3059,10 @@ function assembleContextSliceXml(opts) {
     const isMentionOnlyBlock = intent === 'symbol' && repoHasAnyQueriedDef && !isFileDefiner;
 
     let win = null;
-    if (b.kind === 'module') {
+    if (isDataOrLock && (lineCount > 100 || origRawTk > 500)) {
+      // Strictly forbid full expansion of pure data/config/lock files >100 lines across all phases
+      win = sliceDataFileWindow(b.full, terms, 4, 320, 3);
+    } else if (b.kind === 'module') {
       if (isConfigFile && lineCount > 200) {
         win = slicePlainTextConfigWindow(b.full, terms);
       } else if (isDocExt && lineCount > 45) {
@@ -2705,16 +3082,20 @@ function assembleContextSliceXml(opts) {
         : sliceHtmlSectionWindow(b.full, b.startLine, terms, 30, Math.min(2400, Math.max(400, Math.floor(budget * 0.4))));
     }
     if (win) configWindowByKey.set(key, win);
-    const rawTk = win ? win.tokens : (b.rawTk !== undefined ? b.rawTk : estimateTokens(b.full));
-    const skelTk = (isDocExt || isMentionOnlyBlock) && win
+    const rawTk = win ? win.tokens : origRawTk;
+    const skelTk = isDataOrLock && win
       ? Math.min(b.skelTk !== undefined ? b.skelTk : estimateTokens(b.skeleton), win.tokens)
-      : isDocExt
-        ? Math.min(b.skelTk !== undefined ? b.skelTk : estimateTokens(b.skeleton), 480)
-        : (b.skelTk !== undefined ? b.skelTk : estimateTokens(b.skeleton));
+      : (isDocExt || isMentionOnlyBlock) && win
+        ? Math.min(b.skelTk !== undefined ? b.skelTk : estimateTokens(b.skeleton), win.tokens)
+        : isDocExt
+          ? Math.min(b.skelTk !== undefined ? b.skelTk : estimateTokens(b.skeleton), 480)
+          : (b.skelTk !== undefined ? b.skelTk : estimateTokens(b.skeleton));
     return {
       ...b,
       filePath: rel,
       lineCount,
+      isDataOrLock,
+      origRawTk,
       role: classifyFileRole(rel),
       isDocExt,
       exactDefMatches,
@@ -2754,7 +3135,7 @@ function assembleContextSliceXml(opts) {
     const fileStem = fileBaseName.replace(/\.[^.]+$/, '');
     const fileNameWords = splitIdentifierWords(fileStem);
     const docLower = String(b.docComment || '').toLowerCase();
-    const isPlainOrDoc = PLAIN_TEXT_CONFIG_EXT_RE.test(b.filePath) || DOC_EXT_RE.test(b.filePath) || HTML_EXT_RE.test(b.filePath);
+    const isPlainOrDoc = PLAIN_TEXT_CONFIG_EXT_RE.test(b.filePath) || DOC_EXT_RE.test(b.filePath) || HTML_EXT_RE.test(b.filePath) || b.isDataOrLock;
     const channels = extractCodeAndStringChannels(b.full, isPlainOrDoc, b.filePath);
     let score = 0;
     let asciiMatchedTerms = 0;
@@ -2826,15 +3207,18 @@ function assembleContextSliceXml(opts) {
     if (wantsResourceFiles && effectiveRole === 'test' && /(^|\/)fixtures?\//i.test(b.filePath) && !/(\.|_)(test|spec)\.[^/]+$|(^|\/)(tests?|__tests__|specs?)\//i.test(b.filePath)) {
       effectiveRole = 'source';
     }
+    const queryNamesThisDataFile = effectiveRole === 'data' && doesQueryNameDataFile(rawQuery, b.filePath);
 
     if (score > 0) {
       if (intent === 'symbol') {
         if (effectiveRole === 'doc' && !roleIntents.wantsDocs && !b.isEffectiveDefiner) score *= 0.12;
         else if (effectiveRole === 'test' && !roleIntents.wantsTests && !b.isEffectiveDefiner) score *= 0.22;
+        else if (effectiveRole === 'data' && !queryNamesThisDataFile) score *= 0.05;
         else if (effectiveRole === 'source') score *= 1.25;
       } else {
-        // Natural language / prose queries keep doc ranking intact
+        // Natural language / prose queries keep doc ranking intact while downweighting unnamed pure data files
         if (effectiveRole === 'test' && !roleIntents.wantsTests) score *= 0.35;
+        else if (effectiveRole === 'data' && !queryNamesThisDataFile) score *= 0.06;
         else if (effectiveRole === 'doc') score *= 1.1;
         else if (effectiveRole === 'source') score *= 1.15;
       }
@@ -2926,13 +3310,15 @@ function assembleContextSliceXml(opts) {
     }
   }
 
-  // Focal selection: strictly prefer symbol definers (under intent="symbol") & source matches + class/method smart deduplication
+  // Focal selection: strictly prefer symbol definers (under intent="symbol") & source/non-data matches + class/method smart deduplication
   const hasSourceMatches = scored.some((b) => b.role === 'source' && b.score > 0);
+  const hasNonDataMatches = scored.some((b) => b.role !== 'data' && b.score > 0);
   const eligibleIndices = [];
   for (let i = 0; i < scored.length; i++) {
     if (scored[i].score <= 0) continue;
     if (hasDefinerFiles && !definerFiles.has(scored[i].filePath)) continue;
     if (hasSourceMatches && scored[i].role !== 'source' && !scored[i].isEffectiveDefiner) continue;
+    if (hasNonDataMatches && scored[i].role === 'data' && !doesQueryNameDataFile(rawQuery, scored[i].filePath)) continue;
     eligibleIndices.push(i);
   }
   const eligibleDefinerIndices = hasDefinerFiles
@@ -3008,7 +3394,7 @@ function assembleContextSliceXml(opts) {
 
   const fileHeaderTokenCache = new Map();
   for (const [fp, hdr] of fileHeaders.entries()) {
-    if (PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp)) continue;
+    if (PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp) || isPureDataOrLockFile(fp)) continue;
     if (hdr && hdr.header) fileHeaderTokenCache.set(fp, estimateTokens(hdr.header) + 12);
   }
 
@@ -3041,8 +3427,8 @@ function assembleContextSliceXml(opts) {
 
   // Two-pass allocation ordering: ALL focal targets first, then promoted parent classes, definer rank -> role -> non-peripheral -> matchedTerms -> hop -> score
   const roleRank = (r) => {
-    if (intent === 'text') return r === 'test' ? 2 : 0;
-    return r === 'source' ? 0 : r === 'test' ? 1 : 2;
+    if (intent === 'text') return r === 'data' ? 3 : r === 'test' ? 2 : 0;
+    return r === 'source' ? 0 : r === 'test' ? 1 : r === 'doc' ? 2 : 3;
   };
   const allocOrder = Array.from({ length: scored.length }, (_, i) => i).sort((a, b) => {
     const focA = focalSet.has(a) ? 0 : 1;
@@ -3069,23 +3455,28 @@ function assembleContextSliceXml(opts) {
     return scored[b].score - scored[a].score;
   });
 
-  let remaining = budget;
+  const safeBudget = budget > 0 ? Math.max(0, Math.floor(budget * 0.98)) : 0;
+  const packetOverhead = 110;
+  const FILE_WRAPPER_RESERVE = 28;
+  const BLOCK_WRAPPER_RESERVE = 28;
+  let remaining = Math.max(0, safeBudget - packetOverhead);
   let docBudgetUsed = 0;
   let testBudgetUsed = 0;
   let peripheralBudgetUsed = 0;
   const docBudgetCap = (intent === 'text' && !roleIntents.wantsTests)
-    ? Math.floor(budget * 0.7)
+    ? Math.floor(safeBudget * 0.7)
     : hasSourceMatches
-      ? Math.min(2048, Math.floor(budget * 0.12))
-      : Math.min(6144, Math.floor(budget * 0.5));
-  const testBudgetCap = hasSourceMatches ? Math.min(3072, Math.floor(budget * 0.2)) : Math.floor(budget * 0.65);
-  const peripheralBudgetCap = budget <= 16384 ? Math.floor(budget * 0.25) : Math.floor(budget * 0.3);
+      ? Math.min(2048, Math.floor(safeBudget * 0.12))
+      : Math.min(6144, Math.floor(safeBudget * 0.5));
+  const testBudgetCap = hasSourceMatches ? Math.min(3072, Math.floor(safeBudget * 0.2)) : Math.floor(safeBudget * 0.65);
+  const peripheralBudgetCap = safeBudget <= 16384 ? Math.floor(safeBudget * 0.25) : Math.floor(safeBudget * 0.3);
   const dirBudgetUsed = {};
-  const maxDirBudget = budget * 0.72;
+  const maxDirBudget = safeBudget * 0.72;
 
   const includedIds = new Set();
   const includedFiles = [];
   const includedFilesSet = new Set();
+  const openedFiles = new Set();
   const headerChargedFiles = new Set();
   const fullStart1EndLine = new Map();
   const coveredRangesByFile = new Map();
@@ -3100,6 +3491,7 @@ function assembleContextSliceXml(opts) {
     if (item.kind === 'module' && item.startLine === 1) return 0;
     return fileHeaderTokenCache.get(item.filePath) || 0;
   };
+  const getFileOpenReserve = (fp) => (openedFiles.has(fp) ? 0 : FILE_WRAPPER_RESERVE);
   const addCoveredRange = (fp, s, e) => {
     if (!coveredRangesByFile.has(fp)) coveredRangesByFile.set(fp, []);
     coveredRangesByFile.get(fp).push([s, e]);
@@ -3122,6 +3514,9 @@ function assembleContextSliceXml(opts) {
     else if (role === 'test') testBudgetUsed += cost;
   };
 
+  let focalFolded = false;
+  let focalRequiredTokens = 0;
+
   for (const idx of allocOrder) {
     const item = scored[idx];
     if (item.kind === 'method') {
@@ -3138,37 +3533,94 @@ function assembleContextSliceXml(opts) {
     const key = item.filePath + ':' + item.startLine;
     const win = configWindowByKey.get(key);
     const hdrCost = getHeaderReserve(item);
+    const openCost = getFileOpenReserve(item.filePath);
     const allowFocalDoc = intent === 'text' || !hasSourceMatches || item.isEffectiveDefiner;
 
     if (item.isDocExt && item.kind === 'module' && intent === 'symbol' && (selectedByFile.get(item.filePath) || []).some((e) => e.item.kind !== 'module')) {
       continue;
     }
 
-    if (isFocal && (item.rawTk <= remaining || remaining === budget) && (item.role !== 'doc' || allowFocalDoc)) {
-      remaining = Math.max(0, remaining - item.rawTk);
-      if (hdrCost > 0 && hdrCost <= remaining) {
-        remaining -= hdrCost;
-        headerChargedFiles.add(item.filePath);
+    if (isFocal && (item.role !== 'doc' || allowFocalDoc)) {
+      const isUnnamedData = item.role === 'data' && !doesQueryNameDataFile(rawQuery, item.filePath);
+      const isCappedData = item.isDataOrLock && (item.lineCount > 100 || item.origRawTk > 500);
+      const shouldTrackNotice = !isCappedData && !isUnnamedData;
+      const fullBlockCost = item.rawTk + BLOCK_WRAPPER_RESERVE + openCost;
+      if (shouldTrackNotice) {
+        focalRequiredTokens += item.rawTk + BLOCK_WRAPPER_RESERVE + openCost + hdrCost;
       }
-      dirBudgetUsed[topDir] = curDir + item.rawTk;
-      addRoleBudget(item.role, item.rawTk);
-      includedIds.add(key);
-      if (item.kind === 'class') {
-        if (!fullParentClassesByFile.has(item.filePath)) fullParentClassesByFile.set(item.filePath, []);
-        fullParentClassesByFile.get(item.filePath).push(item);
-      }
-      if (win) {
-        for (const r of win.ranges) {
-          addCoveredRange(item.filePath, r[0], r[1]);
-          if (r[0] === 1) fullStart1EndLine.set(item.filePath, Math.max(fullStart1EndLine.get(item.filePath) || 0, r[1]));
+
+      if (fullBlockCost <= remaining) {
+        remaining = Math.max(0, remaining - fullBlockCost);
+        openedFiles.add(item.filePath);
+        if (hdrCost > 0 && hdrCost <= remaining) {
+          remaining -= hdrCost;
+          headerChargedFiles.add(item.filePath);
         }
+        dirBudgetUsed[topDir] = curDir + item.rawTk;
+        addRoleBudget(item.role, item.rawTk);
+        includedIds.add(key);
+        if (item.kind === 'class') {
+          if (!fullParentClassesByFile.has(item.filePath)) fullParentClassesByFile.set(item.filePath, []);
+          fullParentClassesByFile.get(item.filePath).push(item);
+        }
+        if (win) {
+          for (const r of win.ranges) {
+            addCoveredRange(item.filePath, r[0], r[1]);
+            if (r[0] === 1) fullStart1EndLine.set(item.filePath, Math.max(fullStart1EndLine.get(item.filePath) || 0, r[1]));
+          }
+        } else {
+          addCoveredRange(item.filePath, item.startLine, item.endLine);
+          if (item.startLine === 1) fullStart1EndLine.set(item.filePath, Math.max(fullStart1EndLine.get(item.filePath) || 0, item.endLine));
+        }
+        addSelectedBlock(item.filePath, { tier: 'full', item, win, autoExpanded: false, cost: item.rawTk, isFocal: true });
       } else {
-        addCoveredRange(item.filePath, item.startLine, item.endLine);
-        if (item.startLine === 1) fullStart1EndLine.set(item.filePath, Math.max(fullStart1EndLine.get(item.filePath) || 0, item.endLine));
+        if (shouldTrackNotice) focalFolded = true;
+        const availForFold = remaining - openCost - BLOCK_WRAPPER_RESERVE;
+        let handledFocal = false;
+        if (!isCappedData && !win && availForFold >= 60) {
+          const folded = sliceFocalWindow(item.full, item.startLine, terms, availForFold);
+          const foldedCost = folded.tokens + openCost + BLOCK_WRAPPER_RESERVE;
+          if (foldedCost <= remaining) {
+            remaining = Math.max(0, remaining - foldedCost);
+            openedFiles.add(item.filePath);
+            if (hdrCost > 0 && hdrCost <= remaining) {
+              remaining -= hdrCost;
+              headerChargedFiles.add(item.filePath);
+            }
+            dirBudgetUsed[topDir] = curDir + folded.tokens;
+            addRoleBudget(item.role, folded.tokens);
+            includedIds.add(key);
+            for (const r of folded.ranges) {
+              addCoveredRange(item.filePath, r[0], r[1]);
+              if (r[0] === 1) fullStart1EndLine.set(item.filePath, Math.max(fullStart1EndLine.get(item.filePath) || 0, r[1]));
+            }
+            addSelectedBlock(item.filePath, { tier: 'full', item, win: folded, autoExpanded: false, cost: folded.tokens, isFocal: true });
+            handledFocal = true;
+          }
+        }
+        if (!handledFocal) {
+          const skelCost = item.skelTk + BLOCK_WRAPPER_RESERVE + openCost;
+          if (skelCost <= remaining) {
+            remaining = Math.max(0, remaining - skelCost);
+            openedFiles.add(item.filePath);
+            if (hdrCost > 0 && hdrCost <= remaining) {
+              remaining -= hdrCost;
+              headerChargedFiles.add(item.filePath);
+            }
+            dirBudgetUsed[topDir] = curDir + item.skelTk;
+            addRoleBudget(item.role, item.skelTk);
+            includedIds.add(key);
+            partialFiles.add(item.filePath);
+            addSelectedBlock(item.filePath, { tier: 'skeleton', item, win, hop: 0, cost: item.skelTk, isFocal: true });
+          } else {
+            partialFiles.add(item.filePath);
+            candidateItems.push(item);
+          }
+        }
       }
-      addSelectedBlock(item.filePath, { tier: 'full', item, win, autoExpanded: false, cost: item.rawTk });
-    } else if (isPromotedParent && item.skelTk <= remaining) {
-      remaining -= item.skelTk;
+    } else if (isPromotedParent && item.skelTk + BLOCK_WRAPPER_RESERVE + openCost <= remaining) {
+      remaining -= item.skelTk + BLOCK_WRAPPER_RESERVE + openCost;
+      openedFiles.add(item.filePath);
       if (hdrCost > 0 && hdrCost <= remaining) {
         remaining -= hdrCost;
         headerChargedFiles.add(item.filePath);
@@ -3176,9 +3628,9 @@ function assembleContextSliceXml(opts) {
       dirBudgetUsed[topDir] = curDir + item.skelTk;
       includedIds.add(key);
       partialFiles.add(item.filePath);
-      addSelectedBlock(item.filePath, { tier: 'skeleton', item, win, hop: 1, cost: item.skelTk });
+      addSelectedBlock(item.filePath, { tier: 'skeleton', item, win, hop: 1, cost: item.skelTk, isFocal: false });
     } else {
-      const totalSkelCost = item.skelTk + hdrCost;
+      const totalSkelCost = item.skelTk + BLOCK_WRAPPER_RESERVE + openCost + hdrCost;
       const fitsPeripheral = !peripheral || (peripheralBudgetUsed + totalSkelCost <= peripheralBudgetCap);
       if (
         fitsPeripheral &&
@@ -3190,6 +3642,7 @@ function assembleContextSliceXml(opts) {
         const linked = (hop !== undefined && hop <= maxHops) || item.score > 0 || sameFileConst;
         if (linked) {
           remaining -= totalSkelCost;
+          openedFiles.add(item.filePath);
           if (hdrCost > 0) headerChargedFiles.add(item.filePath);
           if (peripheral) peripheralBudgetUsed += totalSkelCost;
           dirBudgetUsed[topDir] = curDir + totalSkelCost;
@@ -3197,10 +3650,10 @@ function assembleContextSliceXml(opts) {
           includedIds.add(key);
           partialFiles.add(item.filePath);
           if (item.skeleton === item.full && !win) addCoveredRange(item.filePath, item.startLine, item.endLine);
-          if (autoExpand && item.role === 'source' && !isPromotedParent && !peripheral && (!hasDefinerFiles || definerFiles.has(item.filePath))) {
+          if (autoExpand && item.role === 'source' && !item.isDataOrLock && !isPromotedParent && !peripheral && (!hasDefinerFiles || definerFiles.has(item.filePath))) {
             skelCandidates.push({ idx, item, win, hop: hop ?? null, key, hdrCost });
           } else {
-            addSelectedBlock(item.filePath, { tier: 'skeleton', item, win, hop: hop ?? null, cost: item.skelTk });
+            addSelectedBlock(item.filePath, { tier: 'skeleton', item, win, hop: hop ?? null, cost: item.skelTk, isFocal: false });
           }
         } else {
           partialFiles.add(item.filePath);
@@ -3220,7 +3673,7 @@ function assembleContextSliceXml(opts) {
       const delta = Math.max(0, it.rawTk - it.skelTk);
       const isComplexCluster = (cand.hop === 1 || it.matchedTerms >= minDirectTerms || it.score > 0) && (it.lineCount >= 16 || delta >= 45);
       const canExpandClass = it.kind !== 'class' || (!it.filePath.endsWith('.py') && it.lineCount <= 80);
-      if (canExpandClass && isComplexCluster && autoExpandedNames.length < 4 && delta <= remaining) {
+      if (!it.isDataOrLock && canExpandClass && isComplexCluster && autoExpandedNames.length < 4 && delta <= remaining) {
         remaining -= delta;
         autoExpandedNames.push(it.name);
         if (cand.win) {
@@ -3232,9 +3685,9 @@ function assembleContextSliceXml(opts) {
           addCoveredRange(it.filePath, it.startLine, it.endLine);
           if (it.startLine === 1) fullStart1EndLine.set(it.filePath, Math.max(fullStart1EndLine.get(it.filePath) || 0, it.endLine));
         }
-        addSelectedBlock(it.filePath, { tier: 'full', item: it, win: cand.win, autoExpanded: true, cost: it.rawTk });
+        addSelectedBlock(it.filePath, { tier: 'full', item: it, win: cand.win, autoExpanded: true, cost: it.rawTk, isFocal: false });
       } else {
-        addSelectedBlock(it.filePath, { tier: 'skeleton', item: it, win: cand.win, hop: cand.hop, cost: it.skelTk });
+        addSelectedBlock(it.filePath, { tier: 'skeleton', item: it, win: cand.win, hop: cand.hop, cost: it.skelTk, isFocal: false });
       }
     }
   }
@@ -3321,7 +3774,8 @@ function assembleContextSliceXml(opts) {
   const headerEndByFile = new Map();
   for (const fp of includedFiles) {
     if (stubDemotedByFile.has(fp)) continue;
-    if (PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp)) continue;
+    if (!headerChargedFiles.has(fp)) continue;
+    if (PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp) || isPureDataOrLockFile(fp)) continue;
     const entries = selectedByFile.get(fp) || [];
     const hasStart1ModuleSkel = entries.some((e) => e.tier === 'skeleton' && e.item.kind === 'module' && e.item.startLine === 1);
     if (hasStart1ModuleSkel) continue;
@@ -3335,7 +3789,7 @@ function assembleContextSliceXml(opts) {
   const footerByFile = new Map();
   for (const fp of includedFiles) {
     if (stubDemotedByFile.has(fp)) continue;
-    if (PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp)) continue;
+    if (PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp) || isPureDataOrLockFile(fp)) continue;
     if (!directCoreFiles.has(fp)) continue;
     const ftr = fileFooters.get(fp);
     if (!ftr) continue;
@@ -3346,43 +3800,27 @@ function assembleContextSliceXml(opts) {
     const hdrEnd = headerEndByFile.get(fp) || 0;
     const uncovered = ftr.chunks.filter((c) => c.startLine > hdrEnd && !ranges.some((r) => c.startLine >= r[0] && c.endLine <= r[1]));
     if (uncovered.length > 0) {
-      footerByFile.set(fp, {
-        startLine: uncovered[0].startLine,
-        endLine: uncovered[uncovered.length - 1].endLine,
-        text: uncovered.map((c) => c.text).join('\n'),
-        chunks: uncovered
-      });
+      const ftrText = uncovered.map((c) => c.text).join('\n');
+      const ftrCost = estimateTokens(ftrText) + 14;
+      if (ftrCost <= remaining) {
+        remaining -= ftrCost;
+        footerByFile.set(fp, {
+          startLine: uncovered[0].startLine,
+          endLine: uncovered[uncovered.length - 1].endLine,
+          text: ftrText,
+          chunks: uncovered
+        });
+      }
     }
   }
 
-  const expandAttr = autoExpandedNames.length > 0 ? ' autoExpanded="' + escapeXmlAttr(autoExpandedNames.join(',')) + '"' : '';
-  const out = [
-    '<context_slice mode="progressive-structural-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="__USED__"' + expandAttr + ' intent="' + intent + '">'
-  ];
-  let curChars = out[0].length + 20;
-  let inlineTruncated = false;
-  let emittedBlocksCount = 0;
-
+  const renderFiles = [];
   for (const fp of includedFiles) {
-    if (inlineTruncated) break;
     const totalLines = fileLineCounts.get(fp) || 0;
     if (stubDemotedByFile.has(fp)) {
-      const winner = stubDemotedByFile.get(fp);
-      const stubLine = Math.max(1, totalLines);
-      const stubText = [
-        '  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="1-1">',
-        '    <stub path="' + escapeXmlAttr(fp) + '" note="' + escapeXmlAttr('near-duplicate of ' + winner) + '" lines="1-' + stubLine + '"/>',
-        '  </file>'
-      ].join('\n');
-      if (maxInlineChars > 0 && curChars + stubText.length + 250 > maxInlineChars) {
-        inlineTruncated = true;
-        break;
-      }
-      out.push(stubText);
-      curChars += stubText.length + 1;
+      renderFiles.push({ fp, totalLines, stubWinner: stubDemotedByFile.get(fp), blocks: [] });
       continue;
     }
-
     const rawEntries0 = (selectedByFile.get(fp) || []).slice().sort((a, b) => a.item.startLine - b.item.startLine);
     const hasNonModuleFull = rawEntries0.some((e) => e.tier === 'full' && e.item.kind !== 'module');
     const hasNonModuleAny = hasNonModuleFull || rawEntries0.some((e) => e.tier !== 'full' && e.item.kind !== 'module');
@@ -3403,22 +3841,12 @@ function assembleContextSliceXml(opts) {
           e.item.kind === 'method' &&
           (fullClasses.some((cls) => isChildMethodOf(e.item, cls)) ||
             structuralPyClasses.some((cls) => isChildMethodOf(e.item, cls)))
-        ),
+        )
     );
     const fullEntries = entries.filter((e) => e.tier === 'full');
     const hdr = headerByFile.get(fp);
     const ftr = footerByFile.get(fp);
-
-    const fileBodyParts = [];
-    const shownRanges = [];
-    if (hdr) {
-      const hdrText = '    <file_header lines="1-' + hdr.endLine + '">\n' + hdr.header + '\n    </file_header>';
-      if (!maxInlineChars || curChars + hdrText.length + 450 <= maxInlineChars) {
-        fileBodyParts.push(hdrText);
-        shownRanges.push([1, hdr.endLine]);
-        curChars += hdrText.length + 1;
-      }
-    }
+    const blkList = [];
 
     for (const ent of entries) {
       const it = ent.item;
@@ -3426,26 +3854,25 @@ function assembleContextSliceXml(opts) {
       const defStrengthAttr = isStructuralDefBlock(it)
         ? ' def_strength="' + (it.defStrength === 'fenced' ? 'fenced' : 'parsed') + '"'
         : '';
-      let blockBody = '';
       if (ent.tier === 'full') {
-        let contentText = ent.win ? ent.win.windowedCode : it.full;
-        let linesAttr = ent.win ? formatShownLines(ent.win.ranges) : (it.startLine + '-' + it.endLine);
-        let itemRanges = ent.win ? ent.win.ranges : [[it.startLine, it.endLine]];
+        const contentText = ent.win ? ent.win.windowedCode : it.full;
+        const itemRanges = ent.win ? ent.win.ranges : [[it.startLine, it.endLine]];
+        const linesAttr = ent.win ? formatShownLines(ent.win.ranges) : (it.startLine + '-' + it.endLine);
         const parserAttr = includeParserAttr && it.parserMode ? ' parser="' + escapeXmlAttr(it.parserMode) + '"' : '';
         const autoAttr = ent.autoExpanded ? ' autoExpanded="true"' : '';
-        if (maxInlineChars > 0 && emittedBlocksCount === 0 && curChars + contentText.length + 400 > maxInlineChars) {
-          const capTk = Math.max(180, Math.floor((maxInlineChars - curChars - 500) / 3.5));
-          const winFallback = sliceSingleFileWindow(contentText, capTk, Math.max(0, it.startLine - 1));
-          contentText = winFallback.windowedCode;
-          itemRanges = winFallback.ranges;
-          linesAttr = formatShownLines(winFallback.ranges);
-        }
-        blockBody = '    <focal symbol="' + escapeXmlAttr(it.name) + '" lines="' + linesAttr + '"' + parserAttr + defStrengthAttr + autoAttr + scoreAttr + '>\n' + contentText + '\n    </focal>';
-        if (maxInlineChars > 0 && curChars + blockBody.length + 280 > maxInlineChars) {
-          inlineTruncated = true;
-          break;
-        }
-        shownRanges.push(...itemRanges);
+        blkList.push({
+          tier: 'full',
+          isFocal: Boolean(ent.isFocal),
+          item: it,
+          body: contentText,
+          ranges: itemRanges,
+          linesAttr,
+          parserAttr,
+          autoAttr,
+          hopAttr: '',
+          defStrengthAttr,
+          scoreAttr
+        });
       } else {
         let skelBody = ent.win ? ent.win.windowedCode : it.skeleton;
         if (!ent.win && it.kind === 'class' && /\.pyw?$/i.test(fp)) {
@@ -3457,51 +3884,211 @@ function assembleContextSliceXml(opts) {
           }
         }
         const hopAttr = (ent.hop !== null && ent.hop !== undefined) ? ' hop="' + ent.hop + '"' : '';
-        const skelLinesAttr = ent.win ? formatShownLines(ent.win.ranges) : (it.startLine + '-' + it.endLine);
-        blockBody = '    <skeleton symbol="' + escapeXmlAttr(it.name) + '" lines="' + skelLinesAttr + '"' + hopAttr + defStrengthAttr + scoreAttr + '>\n' + skelBody + '\n    </skeleton>';
-        if (maxInlineChars > 0 && curChars + blockBody.length + 280 > maxInlineChars) {
-          inlineTruncated = true;
-          break;
+        const itemRanges = ent.win ? ent.win.ranges : [[it.startLine, it.endLine]];
+        const linesAttr = ent.win ? formatShownLines(ent.win.ranges) : (it.startLine + '-' + it.endLine);
+        blkList.push({
+          tier: 'skeleton',
+          isFocal: Boolean(ent.isFocal),
+          item: it,
+          body: skelBody,
+          ranges: itemRanges,
+          linesAttr,
+          parserAttr: '',
+          autoAttr: '',
+          hopAttr,
+          defStrengthAttr,
+          scoreAttr
+        });
+      }
+    }
+    renderFiles.push({ fp, totalLines, hdr, ftr, blocks: blkList });
+  }
+
+  let keptOmitted = candidateItems
+    .filter((it) => it.score > 0 && !includedIds.has(it.filePath + ':' + it.startLine) && !stubDemotedByFile.has(it.filePath))
+    .slice(0, 3);
+  const expandAttr = autoExpandedNames.length > 0 ? ' autoExpanded="' + escapeXmlAttr(autoExpandedNames.join(',')) + '"' : '';
+  const recommendedBudget = focalRequiredTokens > budget ? computeRecommendedBudget(focalRequiredTokens) : budget;
+
+  const renderPacket = (withNotice) => {
+    const out = [
+      '<context_slice mode="progressive-structural-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="__USED__"' + expandAttr + ' intent="' + intent + '">'
+    ];
+    if (withNotice) {
+      const notice = formatBudgetNotice('__USED_VAL__', budget, focalRequiredTokens, recommendedBudget);
+      out.push('  <note>' + escapeXmlText(notice) + '</note>');
+    }
+    for (const rf of renderFiles) {
+      if (rf.stubWinner) {
+        const stubLine = Math.max(1, rf.totalLines);
+        out.push('  <file path="' + escapeXmlAttr(rf.fp) + '" total_lines="' + rf.totalLines + '" shown_lines="1-1">');
+        out.push('    <stub path="' + escapeXmlAttr(rf.fp) + '" note="' + escapeXmlAttr('near-duplicate of ' + rf.stubWinner) + '" lines="1-' + stubLine + '"/>');
+        out.push('  </file>');
+        continue;
+      }
+      if (!rf.hdr && !rf.ftr && rf.blocks.length === 0) continue;
+      const shownRanges = [];
+      if (rf.hdr) shownRanges.push([1, rf.hdr.endLine]);
+      for (const blk of rf.blocks) shownRanges.push(...blk.ranges);
+      if (rf.ftr) {
+        for (const c of rf.ftr.chunks) shownRanges.push([c.startLine, c.endLine]);
+      }
+      out.push('  <file path="' + escapeXmlAttr(rf.fp) + '" total_lines="' + rf.totalLines + '" shown_lines="' + formatShownLines(shownRanges) + '">');
+      if (rf.hdr) {
+        out.push('    <file_header lines="1-' + rf.hdr.endLine + '">');
+        out.push(rf.hdr.header);
+        out.push('    </file_header>');
+      }
+      for (const blk of rf.blocks) {
+        if (blk.tier === 'full') {
+          out.push('    <focal symbol="' + escapeXmlAttr(blk.item.name) + '" lines="' + blk.linesAttr + '"' + blk.parserAttr + blk.defStrengthAttr + blk.autoAttr + blk.scoreAttr + '>');
+          out.push(blk.body);
+          out.push('    </focal>');
+        } else {
+          out.push('    <skeleton symbol="' + escapeXmlAttr(blk.item.name) + '" lines="' + blk.linesAttr + '"' + blk.hopAttr + blk.defStrengthAttr + blk.scoreAttr + '>');
+          out.push(blk.body);
+          out.push('    </skeleton>');
         }
-        if (ent.win) shownRanges.push(...ent.win.ranges);
-        else shownRanges.push([it.startLine, it.endLine]);
       }
-      fileBodyParts.push(blockBody);
-      curChars += blockBody.length + 1;
-      emittedBlocksCount++;
-    }
-
-    if (!inlineTruncated && ftr) {
-      const ftrText = '    <file_footer lines="' + ftr.startLine + '-' + ftr.endLine + '">\n' + ftr.text + '\n    </file_footer>';
-      if (!maxInlineChars || curChars + ftrText.length + 280 <= maxInlineChars) {
-        fileBodyParts.push(ftrText);
-        for (const c of ftr.chunks) shownRanges.push([c.startLine, c.endLine]);
-        curChars += ftrText.length + 1;
+      if (rf.ftr) {
+        out.push('    <file_footer lines="' + rf.ftr.startLine + '-' + rf.ftr.endLine + '">');
+        out.push(rf.ftr.text);
+        out.push('    </file_footer>');
       }
-    }
-
-    if (fileBodyParts.length > 0) {
-      out.push('  <file path="' + escapeXmlAttr(fp) + '" total_lines="' + totalLines + '" shown_lines="' + formatShownLines(shownRanges) + '">');
-      out.push(...fileBodyParts);
       out.push('  </file>');
     }
-  }
-
-  if (inlineTruncated) {
-    out.push('  <!-- Truncated remaining blocks to stay within ' + maxInlineChars + ' inline char guard -->');
-  }
-
-  const omitted = candidateItems.filter((it) => it.score > 0 && !includedIds.has(it.filePath + ':' + it.startLine) && !stubDemotedByFile.has(it.filePath)).slice(0, 3);
-  if (omitted.length > 0 && (!maxInlineChars || curChars + 320 <= maxInlineChars)) {
-    out.push('  <omitted_top_matches>');
-    for (const o of omitted) {
-      out.push('    <!-- Omitted: ' + o.filePath + ':' + o.startLine + ' (' + o.name + ', score: ' + o.score.toFixed(1) + ') — consider expanding -->');
+    if (keptOmitted.length > 0) {
+      out.push('  <omitted_top_matches>');
+      for (const o of keptOmitted) {
+        out.push('    <!-- Omitted: ' + o.filePath + ':' + o.startLine + ' (' + o.name + ', score: ' + o.score.toFixed(1) + ') — consider expanding -->');
+      }
+      out.push('  </omitted_top_matches>');
     }
-    out.push('  </omitted_top_matches>');
+    out.push('</context_slice>');
+    return out.join('\n');
+  };
+
+  let showBudgetNotice = focalFolded && budget > 0 && focalRequiredTokens > budget;
+  let draftXml = renderPacket(showBudgetNotice);
+  let draftTk = estimateTokens(draftXml.replace(' used="__USED__"', ' used="99999"').replace(/__USED_VAL__/g, '99999'));
+
+  const exceedsLimits = () =>
+    (budget > 0 && draftTk > budget) ||
+    (maxInlineChars > 0 && draftXml.length > maxInlineChars);
+
+  if (exceedsLimits()) {
+    let guard = 0;
+    while (exceedsLimits() && guard < 120) {
+      guard++;
+      let trimmed = false;
+      if (keptOmitted.length > 0) {
+        keptOmitted = [];
+        trimmed = true;
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderFiles[fi].ftr) {
+            renderFiles[fi].ftr = null;
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderFiles[fi].hdr && !renderFiles[fi].blocks.some((b) => b.isFocal)) {
+            renderFiles[fi].hdr = null;
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          const idx = renderFiles[fi].blocks.findIndex((b) => b.tier === 'skeleton' && !b.isFocal);
+          if (idx !== -1) {
+            renderFiles[fi].blocks.splice(idx, 1);
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          const idx = renderFiles[fi].blocks.findIndex((b) => !b.isFocal);
+          if (idx !== -1) {
+            renderFiles[fi].blocks.splice(idx, 1);
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderFiles[fi].hdr) {
+            renderFiles[fi].hdr = null;
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          const blks = renderFiles[fi].blocks;
+          if (blks.length > 1) {
+            const removed = blks.pop();
+            if (removed && removed.isFocal && !removed.item.isDataOrLock) focalFolded = true;
+            trimmed = true;
+          }
+        }
+      }
+      if (!trimmed) {
+        let largestFi = -1;
+        let largestBi = -1;
+        let largestTk = 0;
+        for (let fi = 0; fi < renderFiles.length; fi++) {
+          for (let bi = 0; bi < renderFiles[fi].blocks.length; bi++) {
+            const bTk = estimateTokens(renderFiles[fi].blocks[bi].body);
+            if (bTk > largestTk) {
+              largestTk = bTk;
+              largestFi = fi;
+              largestBi = bi;
+            }
+          }
+        }
+        if (largestFi !== -1 && largestTk > 48) {
+          const blk = renderFiles[largestFi].blocks[largestBi];
+          const overTk = budget > 0 && draftTk > budget ? (draftTk - budget) : 0;
+          const overCharTk = maxInlineChars > 0 && draftXml.length > maxInlineChars ? Math.ceil((draftXml.length - maxInlineChars) / 3.2) : 0;
+          const targetTk = Math.max(48, largestTk - Math.max(overTk, overCharTk) - 48);
+          if (targetTk < largestTk) {
+            const folded = sliceFocalWindow(blk.body, (blk.ranges[0] && blk.ranges[0][0]) || blk.item.startLine, terms, targetTk);
+            if (folded.tokens < largestTk) {
+              blk.body = folded.windowedCode;
+              blk.ranges = folded.ranges;
+              blk.linesAttr = formatShownLines(folded.ranges);
+              if (blk.isFocal && !blk.item.isDataOrLock) {
+                focalFolded = true;
+                if (focalRequiredTokens === 0) focalRequiredTokens = blk.item.origRawTk + 38;
+              }
+              trimmed = true;
+            }
+          }
+        }
+      }
+      if (!trimmed && renderFiles.length > 1) {
+        const droppedFile = renderFiles.pop();
+        if (droppedFile && droppedFile.blocks.some((b) => b.isFocal && !b.item.isDataOrLock)) {
+          focalFolded = true;
+          if (focalRequiredTokens === 0) {
+            focalRequiredTokens = droppedFile.blocks.reduce((acc, b) => acc + (b.item.origRawTk || b.item.rawTk) + 38, 0);
+          }
+        }
+        trimmed = true;
+      }
+      if (!trimmed) break;
+      showBudgetNotice = focalFolded && budget > 0 && focalRequiredTokens > budget;
+      draftXml = renderPacket(showBudgetNotice);
+      draftTk = estimateTokens(draftXml.replace(' used="__USED__"', ' used="99999"').replace(/__USED_VAL__/g, '99999'));
+    }
   }
 
-  out.push('</context_slice>');
-  return finalizeContextSliceUsed(out.join('\n'));
+  return finalizeContextSliceUsed(draftXml);
 }
 `;
 
@@ -3711,7 +4298,7 @@ if (query.trim() || isSingleFile) {
   const requestParsedCache = new Map();
   const parseRec = (rec) => {
     if (requestParsedCache.has(rec.relPath)) return;
-    const skipHdrFtr = PLAIN_TEXT_CONFIG_EXT_RE.test(rec.relPath) || DOC_EXT_RE.test(rec.relPath) || HTML_EXT_RE.test(rec.relPath);
+    const skipHdrFtr = PLAIN_TEXT_CONFIG_EXT_RE.test(rec.relPath) || DOC_EXT_RE.test(rec.relPath) || HTML_EXT_RE.test(rec.relPath) || isPureDataOrLockFile(rec.relPath);
     if (!skipHdrFtr) {
       const hdr = extractFileHeader(rec.content);
       if (hdr) fileHeaders.set(rec.relPath, hdr);
@@ -4384,7 +4971,7 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
     const mtime = rec.mtime;
     const cached = rec.cached;
     const isHtmlExt = HTML_EXT_RE.test(rel);
-    const skipHdrFtr = PLAIN_TEXT_CONFIG_EXT_RE.test(rel) || DOC_EXT_RE.test(rel) || isHtmlExt;
+    const skipHdrFtr = PLAIN_TEXT_CONFIG_EXT_RE.test(rel) || DOC_EXT_RE.test(rel) || isHtmlExt || isPureDataOrLockFile(rel);
 
     let items;
     let parserMode = 'regex';
@@ -4579,7 +5166,10 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
       a.b.startLine - b.b.startLine
     );
 
-    let used = 0;
+    const safeBudget = Math.max(0, Math.floor(effectiveBudget * 0.98));
+    const FILE_WRAPPER_RESERVE = 20;
+    const BLOCK_WRAPPER_RESERVE = 18;
+    let used = 95;
     let approxChars = 420;
     const expandedFiles = [];
     const expandedFilesSet = new Set();
@@ -4589,18 +5179,29 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
     let expandedCount = 0;
     for (const entry of activePool) {
       const b = entry.b;
+      const isDataOrLock = isPureDataOrLockFile(b.rel);
       let blockText = b.full;
       let blockTk = b.rawTk;
       let blockRanges = [[b.startLine, b.endLine]];
-      if (expandedCount === 0 && approxChars + blockText.length + 350 > MAX_INLINE_CHARS) {
-        const capTk = Math.max(180, Math.floor((MAX_INLINE_CHARS - approxChars - 500) / 3.5));
-        const winFallback = sliceSingleFileWindow(blockText, Math.min(effectiveBudget, capTk), Math.max(0, b.startLine - 1));
+      if (isDataOrLock && (b.lineCount > 100 || b.rawTk > 500)) {
+        const winData = sliceDataFileWindow(blockText, wantedRaw, 4, 320, 3);
+        blockText = winData.windowedCode;
+        blockTk = winData.tokens;
+        blockRanges = winData.ranges;
+      }
+      const openCost = expandedFilesSet.has(b.rel) ? 0 : FILE_WRAPPER_RESERVE;
+      if (expandedCount === 0 && !isDataOrLock && (used + blockTk + BLOCK_WRAPPER_RESERVE + openCost > safeBudget || approxChars + blockText.length + 350 > MAX_INLINE_CHARS)) {
+        const capByBudget = Math.max(60, safeBudget - used - BLOCK_WRAPPER_RESERVE - openCost);
+        const capByChars = Math.max(60, Math.floor((MAX_INLINE_CHARS - approxChars - 500) / 3.5));
+        const capTk = Math.min(capByBudget, capByChars);
+        const winFallback = sliceFocalWindow(blockText, b.startLine, wantedRaw, capTk);
         blockText = winFallback.windowedCode;
         blockTk = winFallback.tokens;
         blockRanges = winFallback.ranges;
       }
-      if (used + blockTk <= effectiveBudget && approxChars + blockText.length + 280 <= MAX_INLINE_CHARS) {
-        used += blockTk;
+      const blockCost = blockTk + BLOCK_WRAPPER_RESERVE + openCost;
+      if (used + blockCost <= safeBudget && approxChars + blockText.length + 280 <= MAX_INLINE_CHARS) {
+        used += blockCost;
         approxChars += blockText.length + 140;
         expandedCount++;
         if (!expandedFilesSet.has(b.rel)) {
@@ -4624,64 +5225,154 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
       demotedByFile.get(rel).push(dm.b);
     }
 
-    const sections = [];
+    const renderFiles = [];
     for (const rel of expandedFiles) {
-      const hdr = headerMap.get(rel);
-      const showHdr = hdr && (fullStart1EndLine.get(rel) || 0) < hdr.endLine && approxChars + hdr.header.length + 260 <= MAX_INLINE_CHARS;
+      const skipHF = PLAIN_TEXT_CONFIG_EXT_RE.test(rel) || DOC_EXT_RE.test(rel) || HTML_EXT_RE.test(rel) || isPureDataOrLockFile(rel);
+      const hdr = !skipHF ? headerMap.get(rel) : null;
+      const hdrTk = hdr ? (estimateTokens(hdr.header) + 12) : 0;
+      const showHdr = Boolean(
+        hdr &&
+        (fullStart1EndLine.get(rel) || 0) < hdr.endLine &&
+        used + hdrTk <= safeBudget &&
+        approxChars + hdr.header.length + 260 <= MAX_INLINE_CHARS
+      );
+      if (showHdr) {
+        used += hdrTk;
+        approxChars += hdr.header.length + 50;
+      }
       const hdrEnd = showHdr ? hdr.endLine : 0;
-      const ftr = footerMap.get(rel);
+      const ftr = !skipHF ? footerMap.get(rel) : null;
       const ranges = coveredRangesByFile.get(rel) || [];
       const totalLines = lineCountMap.get(rel) || 0;
       const wholeFileCovered = ranges.some(([s, e]) => s <= 1 && e >= totalLines);
       const uncoveredFooter = (!wholeFileCovered && ftr)
         ? ftr.chunks.filter((c) => c.startLine > hdrEnd && !ranges.some(([s, e]) => c.startLine >= s && c.endLine <= e))
         : [];
-      const shownRanges = [];
-      if (showHdr) shownRanges.push([1, hdr.endLine]);
+      const ftrText = uncoveredFooter.length > 0 ? uncoveredFooter.map((c) => c.text).join('\\n') : '';
+      const ftrTk = ftrText ? (estimateTokens(ftrText) + 14) : 0;
+      const showFtr = Boolean(
+        uncoveredFooter.length > 0 &&
+        used + ftrTk <= safeBudget &&
+        approxChars + ftrText.length + 220 <= MAX_INLINE_CHARS
+      );
+      if (showFtr) {
+        used += ftrTk;
+        approxChars += ftrText.length + 50;
+      }
       const items = (expandedByFile.get(rel) || []).slice().sort((a, b) => a.startLine - b.startLine);
-      for (const it of items) shownRanges.push(...(it.ranges || [[it.startLine, it.endLine]]));
-      for (const c of uncoveredFooter) shownRanges.push([c.startLine, c.endLine]);
-
-      sections.push(\`  <file path="\${escapeXmlAttr(rel)}" total_lines="\${totalLines}" shown_lines="\${formatShownLines(shownRanges)}">\`);
-      if (showHdr) {
-        sections.push(\`    <file_header lines="1-\${hdr.endLine}">\`);
-        sections.push(hdr.header);
-        sections.push('    </file_header>');
-        approxChars += hdr.header.length + 50;
-      }
-      for (const it of items) {
-        const defStrengthAttr = isStructuralDefBlock(it)
-          ? \` def_strength="\${it.defStrength === 'fenced' ? 'fenced' : 'parsed'}"\`
-          : '';
-        const linesStr = it.ranges ? formatShownLines(it.ranges) : \`\${it.startLine}-\${it.endLine}\`;
-        sections.push(\`    <focal symbol="\${escapeXmlAttr(it.name)}" lines="\${linesStr}"\${defStrengthAttr} source="expand_skeleton_cluster">\`);
-        sections.push(it.full);
-        sections.push('    </focal>');
-      }
       const fileDemoted = demotedByFile.get(rel) || [];
-      for (const db of fileDemoted) {
-        sections.push(\`    <stub path="\${escapeXmlAttr(rel)}" symbol="\${escapeXmlAttr(db.name)}" lines="\${db.startLine}-\${db.endLine}" def_strength="fenced" note="weak definition (fenced code in doc)"/>\`);
-      }
-      if (uncoveredFooter.length > 0 && approxChars + ftr.footer.length + 220 <= MAX_INLINE_CHARS) {
-        sections.push(\`    <file_footer lines="\${uncoveredFooter[0].startLine}-\${uncoveredFooter[uncoveredFooter.length - 1].endLine}">\`);
-        sections.push(uncoveredFooter.map((c) => c.text).join('\\n'));
-        sections.push('    </file_footer>');
-      }
-      sections.push('  </file>');
+      renderFiles.push({
+        rel,
+        totalLines,
+        hdr: showHdr ? hdr : null,
+        items,
+        fileDemoted,
+        ftr: showFtr ? { startLine: uncoveredFooter[0].startLine, endLine: uncoveredFooter[uncoveredFooter.length - 1].endLine, text: ftrText, chunks: uncoveredFooter } : null
+      });
     }
 
     for (const [rel, demotedBlocks] of demotedByFile.entries()) {
       if (expandedFilesSet.has(rel)) continue;
       const totalLines = lineCountMap.get(rel) || 0;
-      sections.push(\`  <file path="\${escapeXmlAttr(rel)}" total_lines="\${totalLines}" shown_lines="1-1">\`);
-      for (const db of demotedBlocks) {
-        sections.push(\`    <stub path="\${escapeXmlAttr(rel)}" symbol="\${escapeXmlAttr(db.name)}" lines="\${db.startLine}-\${db.endLine}" def_strength="fenced" note="weak definition (fenced code in doc)"/>\`);
-      }
-      sections.push('  </file>');
+      renderFiles.push({ rel, totalLines, hdr: null, items: [], fileDemoted: demotedBlocks, ftr: null, stubOnly: true });
     }
 
-    const draftXml = \`<skeleton_expansion version="${SCRIPT_VERSION}" root="\${escapeXmlAttr(root)}" subPath="\${escapeXmlAttr(subPath || '')}"\${excludedAttr} expanded="\${expandedCount}" used="0">\\n\${sections.join('\\n')}\\n</skeleton_expansion>\`;
-    const finalUsed = estimateTokens(draftXml);
+    const renderExpandPacket = () => {
+      const sections = [];
+      let curExpanded = 0;
+      for (const rf of renderFiles) {
+        if (rf.stubOnly) {
+          sections.push(\`  <file path="\${escapeXmlAttr(rf.rel)}" total_lines="\${rf.totalLines}" shown_lines="1-1">\`);
+          for (const db of rf.fileDemoted) {
+            sections.push(\`    <stub path="\${escapeXmlAttr(rf.rel)}" symbol="\${escapeXmlAttr(db.name)}" lines="\${db.startLine}-\${db.endLine}" def_strength="fenced" note="weak definition (fenced code in doc)"/>\`);
+          }
+          sections.push('  </file>');
+          continue;
+        }
+        if (!rf.hdr && !rf.ftr && rf.items.length === 0 && rf.fileDemoted.length === 0) continue;
+        const shownRanges = [];
+        if (rf.hdr) shownRanges.push([1, rf.hdr.endLine]);
+        for (const it of rf.items) {
+          shownRanges.push(...(it.ranges || [[it.startLine, it.endLine]]));
+          curExpanded++;
+        }
+        if (rf.ftr) {
+          for (const c of rf.ftr.chunks) shownRanges.push([c.startLine, c.endLine]);
+        }
+        sections.push(\`  <file path="\${escapeXmlAttr(rf.rel)}" total_lines="\${rf.totalLines}" shown_lines="\${formatShownLines(shownRanges)}">\`);
+        if (rf.hdr) {
+          sections.push(\`    <file_header lines="1-\${rf.hdr.endLine}">\`);
+          sections.push(rf.hdr.header);
+          sections.push('    </file_header>');
+        }
+        for (const it of rf.items) {
+          const defStrengthAttr = isStructuralDefBlock(it)
+            ? \` def_strength="\${it.defStrength === 'fenced' ? 'fenced' : 'parsed'}"\`
+            : '';
+          const linesStr = it.ranges ? formatShownLines(it.ranges) : \`\${it.startLine}-\${it.endLine}\`;
+          sections.push(\`    <focal symbol="\${escapeXmlAttr(it.name)}" lines="\${linesStr}"\${defStrengthAttr} source="expand_skeleton_cluster">\`);
+          sections.push(it.full);
+          sections.push('    </focal>');
+        }
+        for (const db of rf.fileDemoted) {
+          sections.push(\`    <stub path="\${escapeXmlAttr(rf.rel)}" symbol="\${escapeXmlAttr(db.name)}" lines="\${db.startLine}-\${db.endLine}" def_strength="fenced" note="weak definition (fenced code in doc)"/>\`);
+        }
+        if (rf.ftr) {
+          sections.push(\`    <file_footer lines="\${rf.ftr.startLine}-\${rf.ftr.endLine}">\`);
+          sections.push(rf.ftr.text);
+          sections.push('    </file_footer>');
+        }
+        sections.push('  </file>');
+      }
+      return \`<skeleton_expansion version="${SCRIPT_VERSION}" root="\${escapeXmlAttr(root)}" subPath="\${escapeXmlAttr(subPath || '')}"\${excludedAttr} expanded="\${curExpanded}" used="0">\\n\${sections.join('\\n')}\\n</skeleton_expansion>\`;
+    };
+
+    let draftXml = renderExpandPacket();
+    let finalUsed = estimateTokens(draftXml);
+    let guard = 0;
+    while (((effectiveBudget > 0 && finalUsed > effectiveBudget) || draftXml.length > MAX_INLINE_CHARS) && guard < 80) {
+      guard++;
+      let trimmed = false;
+      for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+        if (renderFiles[fi].ftr) { renderFiles[fi].ftr = null; trimmed = true; }
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderFiles[fi].hdr) { renderFiles[fi].hdr = null; trimmed = true; }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderFiles[fi].items.length > 1) { renderFiles[fi].items.pop(); trimmed = true; }
+        }
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderFiles[fi].items.length === 1) {
+            const it = renderFiles[fi].items[0];
+            const curTk = estimateTokens(it.full);
+            if (curTk > 60) {
+              const targetTk = Math.max(48, curTk - Math.max(0, finalUsed - effectiveBudget) - 48);
+              if (targetTk < curTk) {
+                const folded = sliceFocalWindow(it.full, (it.ranges && it.ranges[0] ? it.ranges[0][0] : it.startLine), wantedRaw, targetTk);
+                if (folded.tokens < curTk) {
+                  it.full = folded.windowedCode;
+                  it.ranges = folded.ranges;
+                  trimmed = true;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!trimmed && renderFiles.length > 1) {
+        renderFiles.pop();
+        trimmed = true;
+      }
+      if (!trimmed) break;
+      draftXml = renderExpandPacket();
+      finalUsed = estimateTokens(draftXml);
+    }
     return draftXml.replace(' used="0">', \` used="\${finalUsed}">\`);
   } catch (err) {
     return \`Error: \${err.message}\`;

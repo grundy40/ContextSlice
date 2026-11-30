@@ -8,41 +8,9 @@ import {
   SupportedLanguage,
   SymbolKind,
 } from '../types/context';
-import { prefilterFilesByQuery } from './scoringUtils';
+import { estimateTokens, prefilterFilesByQuery } from './scoringUtils';
 
-/**
- * Zero-dependency BPE-aligned token estimator mirroring tiktoken (cl100k_base heuristics).
- * Splits identifiers into subword chunks (~3.5-3.8 chars per token), handles CJK characters,
- * punctuation, and whitespace efficiently with zero external library dependencies.
- */
-export function estimateTokens(text: string): number {
-  if (!text) return 0;
-  let tokens = 0;
-  const chunks = text.match(/[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[^\sA-Za-z0-9_]|\s+/g);
-  if (!chunks) return Math.ceil(text.length / 4);
-
-  for (const chunk of chunks) {
-    if (/^\s+$/.test(chunk)) {
-      tokens += chunk.includes('\n') ? 1.0 : 0.35;
-    } else if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(chunk)) {
-      if (chunk.length <= 4) {
-        tokens += 1;
-      } else {
-        tokens += Math.ceil(chunk.length / 2.5);
-      }
-    } else if (/^[0-9]+$/.test(chunk)) {
-      tokens += Math.max(1, Math.ceil(chunk.length / 2.5));
-    } else {
-      const codePoint = chunk.charCodeAt(0);
-      if (codePoint >= 128) {
-        tokens += 1.6; // CJK / unicode
-      } else {
-        tokens += 1.0; // punctuation
-      }
-    }
-  }
-  return Math.max(1, Math.round(tokens));
-}
+export { estimateTokens };
 
 export function detectLanguage(filePath: string): SupportedLanguage {
   const lower = filePath.toLowerCase();
@@ -2183,47 +2151,170 @@ function parseRustSymbols(file: CodeFile): AstSymbolNode[] {
   return nodes;
 }
 
+function findKotlinExprEndLine(lines: string[], startLineOneBased: number): number {
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let seenEq = false;
+  for (let i = startLineOneBased - 1; i < lines.length; i++) {
+    const clean = lines[i]
+      .replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""')
+      .replace(/\/\/.*$/, '');
+    for (let k = 0; k < clean.length; k++) {
+      const ch = clean[k];
+      if (ch === '(') paren++;
+      else if (ch === ')') paren = Math.max(0, paren - 1);
+      else if (ch === '[') bracket++;
+      else if (ch === ']') bracket = Math.max(0, bracket - 1);
+      else if (ch === '{') brace++;
+      else if (ch === '}') brace = Math.max(0, brace - 1);
+      else if (ch === '=' && paren === 0 && bracket === 0 && brace === 0) seenEq = true;
+    }
+    const t = clean.trim();
+    if (
+      paren === 0 &&
+      bracket === 0 &&
+      brace === 0 &&
+      seenEq &&
+      t !== '' &&
+      !t.endsWith('=') &&
+      !t.endsWith(',') &&
+      !t.endsWith('.') &&
+      !t.endsWith('->') &&
+      !t.endsWith('(')
+    ) {
+      return i + 1;
+    }
+    if (i - (startLineOneBased - 1) > 40) return i + 1;
+  }
+  return lines.length;
+}
+
 function parseJavaKotlinCSharpSymbols(file: CodeFile): AstSymbolNode[] {
-  const { content } = file;
+  const { content, path: filePath } = file;
   const lines = content.split('\n');
   const nodes: AstSymbolNode[] = [];
-  const declRe =
-    /^([ \t]*)(?:(?:public|private|protected|internal|static|final|abstract|override|virtual|async|sealed|data|open|suspend)[ \t]+)*(class|interface|enum|record|struct|fun|[A-Za-z_][A-Za-z0-9_<>\[\]?]*)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\([^;{]*\))?[^{;\n]*\{/gm;
-  let currentType = '';
-  let currentTypeEnd = 0;
+  const isKotlin = /\.kts?$/i.test(filePath);
+  const modPrefix =
+    '(?:(?:public|private|protected|internal|static|final|abstract|override|virtual|async|sealed|data|open|inner|value|inline|noinline|crossinline|operator|infix|tailrec|suspend|expect|actual|annotation|synchronized|native|default|external|transient|volatile)[ \\t]+)*';
+  const declRe = new RegExp(
+    `^([ \\t]*)${modPrefix}(?:(class|interface|enum|record|struct|object|fun)|([A-Za-z_][A-Za-z0-9_<>,\\[\\]?.* ]*?[ \\t]+))([A-Za-z_][A-Za-z0-9_]*)[ \\t]*(?:(?:<[^>]+>[ \\t]*)?\\([^;{]*\\))?[^{;\\n]*(\\{|(?:=.*))?$`,
+    'gm',
+  );
+  // Dedicated cleaner matchers per line/signature so multi-line Kotlin declarations work reliably
+  const typeDeclRe = new RegExp(
+    `^([ \\t]*)${modPrefix}(class|interface|enum|record|struct|object)(?:[ \\t]+([A-Za-z_][A-Za-z0-9_]*))?`,
+  );
+  const kotlinFunRe = new RegExp(
+    `^([ \\t]*)${modPrefix}fun[ \\t]+(?:<[^>]+>[ \\t]+)?(?:[A-Za-z_][A-Za-z0-9_.<>, ?]*\\.)?([A-Za-z_][A-Za-z0-9_]*)[ \\t]*\\(`,
+  );
+  const javaMethodRe = new RegExp(
+    `^([ \\t]*)${modPrefix}(?:<[^>]+>[ \\t]+)?[A-Za-z_][A-Za-z0-9_<>,\\[\\]?]*[ \\t]+([A-Za-z_][A-Za-z0-9_]*)[ \\t]*\\(`,
+  );
 
-  let m: RegExpExecArray | null;
-  while ((m = declRe.exec(content)) !== null) {
-    const startIdx = m.index;
-    const declLine = getLineNumberAt(content, startIdx);
-    const indent = m[1].length;
-    const kwOrRet = m[2];
-    const rawName = m[3];
-    if (CONTROL_FLOW_WORDS.has(kwOrRet) || CONTROL_FLOW_WORDS.has(rawName)) continue;
+  void declRe;
+  const typeStack: Array<{ name: string; endLine: number }> = [];
+  const lineOffsets: number[] = [];
+  let offsetAcc = 0;
+  for (let i = 0; i < lines.length; i++) {
+    lineOffsets.push(offsetAcc);
+    offsetAcc += lines[i].length + 1;
+  }
 
-    if (declLine > currentTypeEnd) currentType = '';
-    const openAbs = startIdx + m[0].lastIndexOf('{');
-    const closeAbs = findMatchingBrace(content, openAbs);
-    const endLine = getLineNumberAt(content, closeAbs);
+  let skipUntilLine = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const declLine = i + 1;
+    if (declLine <= skipUntilLine) continue;
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*') || trimmed.startsWith('@')) {
+      continue;
+    }
+
+    while (typeStack.length > 0 && declLine > typeStack[typeStack.length - 1].endLine) {
+      typeStack.pop();
+    }
+
+    let indent = 0;
+    let kwOrKind: string | null = null;
+    let rawName = '';
+
+    const tm = rawLine.match(typeDeclRe);
+    if (tm && !trimmed.startsWith('return ')) {
+      indent = tm[1].length;
+      kwOrKind = tm[2];
+      rawName = tm[3] || (kwOrKind === 'object' ? 'Companion' : '');
+    } else if (isKotlin) {
+      const km = rawLine.match(kotlinFunRe);
+      if (km) {
+        indent = km[1].length;
+        kwOrKind = 'fun';
+        rawName = km[2];
+      }
+    } else {
+      const jm = rawLine.match(javaMethodRe);
+      if (jm) {
+        indent = jm[1].length;
+        kwOrKind = 'method';
+        rawName = jm[2];
+      }
+    }
+
+    if (!kwOrKind || !rawName || CONTROL_FLOW_WORDS.has(kwOrKind) || CONTROL_FLOW_WORDS.has(rawName)) {
+      continue;
+    }
+
+    const startIdx = lineOffsets[i] + indent;
+    const isTypeDecl = ['class', 'interface', 'enum', 'record', 'struct', 'object'].includes(kwOrKind);
+
+    // Find opening '{' or single-expression '=' for Kotlin fun
+    let openAbs = -1;
+    let isSingleExprKotlin = false;
+    let pDepth = 0;
+    const scanLimit = Math.min(content.length, startIdx + 1200);
+    for (let pos = startIdx; pos < scanLimit; pos++) {
+      const ch = content[pos];
+      if (ch === '(') pDepth++;
+      else if (ch === ')') pDepth = Math.max(0, pDepth - 1);
+      else if (ch === '{' && pDepth === 0) {
+        openAbs = pos;
+        break;
+      } else if (ch === ';' && pDepth === 0) {
+        break;
+      } else if (isKotlin && !isTypeDecl && ch === '=' && content[pos + 1] !== '=' && pDepth === 0) {
+        isSingleExprKotlin = true;
+        break;
+      } else if (!isKotlin && ch === '\n' && pDepth === 0 && !rawLine.includes(')')) {
+        // Ignore non-declaration lines
+      }
+    }
+
+    if (openAbs === -1 && !isSingleExprKotlin) continue;
+
+    const endLine = openAbs !== -1
+      ? getLineNumberAt(content, findMatchingBrace(content, openAbs))
+      : findKotlinExprEndLine(lines, declLine);
     const { doc, docStartLine } = extractLeadingDoc(lines, declLine);
 
-    const isTypeDecl = ['class', 'interface', 'enum', 'record', 'struct'].includes(kwOrRet);
     let kind: SymbolKind = 'function';
     let name = rawName;
+    const enclosingType = typeStack.length > 0 ? typeStack[typeStack.length - 1].name : '';
+
     if (isTypeDecl) {
-      kind = kwOrRet === 'interface' ? 'interface' : kwOrRet === 'class' ? 'class' : 'type';
-      currentType = rawName;
-      currentTypeEnd = endLine;
-    } else if (indent > 0 && currentType && declLine <= currentTypeEnd) {
+      kind = kwOrKind === 'interface' ? 'interface' : kwOrKind === 'class' ? 'class' : 'type';
+      typeStack.push({ name: rawName, endLine });
+    } else if (enclosingType && declLine <= typeStack[typeStack.length - 1].endLine) {
       kind = 'method';
-      name = `${currentType}.${rawName}`;
+      name = `${enclosingType}.${rawName}`;
     }
 
     const fullCode = lines.slice(docStartLine - 1, endLine).join('\n');
-    const header = content.slice(startIdx, openAbs).trim();
+    const header = openAbs !== -1
+      ? content.slice(startIdx, openAbs).trim()
+      : trimmed;
     const folded = Math.max(1, endLine - declLine - 1);
     const skeletonCode =
-      kind === 'interface' || endLine - docStartLine + 1 <= 4
+      kind === 'interface' || endLine - docStartLine + 1 <= 4 || openAbs === -1
         ? fullCode
         : `${doc ? doc + '\n' : ''}${header} { /* ... ${folded} lines folded */ }`;
 
@@ -2232,7 +2323,7 @@ function parseJavaKotlinCSharpSymbols(file: CodeFile): AstSymbolNode[] {
         file,
         name,
         kind,
-        exported: m[0].includes('public') || !m[0].includes('private'),
+        exported: !rawLine.includes('private '),
         startLine: docStartLine,
         endLine,
         fullCode,
@@ -2241,6 +2332,10 @@ function parseJavaKotlinCSharpSymbols(file: CodeFile): AstSymbolNode[] {
         shortName: rawName,
       }),
     );
+
+    if (!isTypeDecl) {
+      skipUntilLine = endLine;
+    }
   }
   return nodes;
 }

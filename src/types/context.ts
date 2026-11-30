@@ -162,6 +162,15 @@ export interface ProtocolComparisonMetrics {
   netSavingsVsTraditionalPercent: number;
 }
 
+export interface BudgetNoticeInfo {
+  exceeded: boolean;
+  usedTokens: number;
+  budgetTokens: number;
+  requiredTokens: number;
+  recommendedBudget: number;
+  message: string;
+}
+
 export interface ContextAssemblyResult {
   nodePlans: ComputedNodePlan[];
   focalNodeIds: string[];
@@ -176,6 +185,7 @@ export interface ContextAssemblyResult {
   autoExpandedNodeIds: string[];
   autoExpansionToolCall: McpToolInvocationRecord | null;
   remainingBudgetForExpansion: number;
+  budgetNotice?: BudgetNoticeInfo | null;
 }
 
 export interface SessionTokenSnapshot {

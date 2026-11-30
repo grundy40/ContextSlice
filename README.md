@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.5.1`)
+# ContextSlice Studio (`v0.5.2`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -58,6 +58,7 @@ Designed primarily as a **zero-dependency 1-Tool MCP brain plugin (`ctxslice-mcp
 - **BM25 TF Saturation, Structural Rank Boost & Conditional Resource Down-Weighting (`v0.5.1`)**: Applies a BM25-style diminishing TF cap (`<= 3` linear, `4+` saturated strictly `< 5.0`) so constant tables, i18n dictionaries, and asset catalogs cannot flood `<focal>`, boosts AST symbol declarations and filenames (`5x–8x`) over body identifiers and demoted string literals, and applies a `0.4x` penalty to `asset`/`catalog`/`icon`/`locale`/`i18n`/`fixture`/`mock` files *only* when the `query` itself omits those resource keywords.
 - **Two-Stage Plaintext Prefilter & Lazy AST Parsing (`v0.5.1`)**: When `query` is non-empty (outside single-file outline mode), extracts camelCase/snake_case normalized query tokens for an instant case-insensitive plaintext prefilter before Tree-sitter/AST parsing, automatically falls back to a full fuzzy scan on 0 prefilter hits, and lazily parses only candidate files plus 1-hop imported/included neighbors in memory.
 - **Expanded Ignore Directories & TS/JS Dotted Method Expansion (`v0.5.1`)**: Ignores `deps`, `third_party`, `vendor`, `target`, `build`, `cmake-build-debug`, and `cmake-build-release` by default across Web UI, CLI, and MCP, and supports bidirectional `ClassName.method` ↔ `method` matching in `expand_skeleton_cluster` for TypeScript/JavaScript classes and arrow-field methods.
+- **Strict Budget Guardrails, Focal Folding & Pure Data File Capping (`v0.5.2`)**: Enforces `used <= budget` across every assembly, 1-hop, header/footer, and `autoExpand` stage (with a `0.98x` safety margin and wrapper reserves); retains focal-first AST extraction (including deep Kotlin methods like `OkHttpClient.newCall`) while automatically folding oversized focal symbols and emitting `[Budget Notice]` with the estimated `budget >= <N>` required for full details; downweights pure data/config/lockfiles (`.json`, `.csv`, `.yaml`, `.toml`, `.lock`, etc.) below source & `.md` docs and caps `>100`-line data files to tiny `±4`-line windows.
 - **Web UI Pure Empty State & Smart Topic Chips**: Zero built-in fake sample projects; starts with a clean 1-step local import/paste card and scans imported file paths and symbol roots to generate 4–6 clickable bilingual topic chips.
 
 ---
@@ -150,7 +151,8 @@ Open the **`Copy & Paste`** tab, choose a prompt template (`Code Only` / `Bug Fi
 │   └── publish-npm.yml                  # Automated npm publish on v* Git tags
 ├── scripts/
 │   ├── build-cli.mjs                    # Builds packages/cli/bin/* & syncs CLI package version
-│   └── test-v051.ts                     # Regression & unit test suite (node:test via tsx)
+│   ├── test-v051.ts                     # v0.5.1 ranking, prefilter & dotted-expansion test suite
+│   └── test-v052.ts                     # v0.5.2 budget guardrail, focal folding & data capping suite
 ├── packages/cli/                        # Zero-dependency @grundy40/contextslice npm package
 │   ├── package.json                     # bin mappings (contextslice, ctxslice, ctxslice-mcp)
 │   ├── README.md                        # Pure-English npm package documentation
@@ -222,6 +224,15 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.5.2` (2026-11-30)
+- **Strict Budget Hard Ceiling (`used <= budget`) & Focal Excess Folding (`[Budget Notice]`)**:
+  - Enforced strict token budget checks across focal selection, 1-hop skeleton expansion, `<file_headers>`, `<file_footers>`, `autoExpand`, `expand_skeleton_cluster`, and post-assembly XML verification (`safeBudget = Math.floor(budget * 0.98)` plus wrapper overhead reserves), eliminating `used > budget` overruns even under tight `8K` budgets.
+  - Preserved `v0.5.1` focal-first AST extraction (including enhanced Kotlin modifier/expression/nested-type extraction for deep symbols like `OkHttpClient.newCall`) so critical definitions are never pushed into `omitted_top_matches`.
+  - When a focal target itself exceeds the remaining budget, ContextSlice folds excess body lines cleanly via `sliceFocalWindow` and emits an explicit `[Budget Notice]` banner/XML `<note>` reporting current usage, total required focal tokens, and a recommended `budget >= <N>` hint.
+- **Pure Data / Config / Lockfile Downweighting & No Full Expansion**:
+  - Classified pure data and lockfiles (`.json`, `.jsonc`, `.json5`, `.csv`, `.tsv`, `.yaml`, `.yml`, `.toml`, `.xml`, `.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, etc.) as `'data'` and downweighted them below source code and technical `.md` docs unless explicitly named in the query.
+  - Forbidden full expansion of `>100`-line (or `>500`-token) pure data files across all phases (including `autoExpand`, `expand_skeleton_cluster`, and headers/footers), capping matched data files to tiny `±4`-line `sliceDataFileWindow` snippets without triggering false `[Budget Notice]` warnings (verified by `scripts/test-v052.ts`).
 
 #### `v0.5.1` (2026-11-30)
 - **Ranking Precision — BM25 TF Saturation, Structural Rank Boost & Conditional Resource Down-Weighting**:
@@ -322,12 +333,12 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ### 9. Benchmark, Sweet Spot, Budget Guide & Known Limitations
 
 #### The Sweet Spot (Where ContextSlice Excels)
-ContextSlice (`v0.5.1`) is purposefully built for workflows where full-repo dumps are too expensive, yet heavy pre-indexed servers are overkill:
+ContextSlice (`v0.5.2`) is purposefully built for workflows where full-repo dumps are too expensive, yet heavy pre-indexed servers are overkill:
 - **Small-to-Medium Repositories (`10 KLOC – 50 KLOC`)**: Large enough that full-repo packagers (like `repomix`) blow past 100K+ tokens, yet small enough that spinning up a persistent indexing daemon or vector database is unnecessary. ContextSlice runs with zero dependencies out of the box and typically saves **70%–90% tokens**.
 - **Large Monolithic / "God" Files (`1,000 – 15,000+ lines`)**: With the **Outline-First strategy** and **38KB inline transport guard**, querying a massive single file with an empty `query` delivers a complete 1-line `<skeleton>` symbol map and structured `Coverage` summary without tripping MCP host temp-file truncation—letting the agent inspect exact symbols via `expand_skeleton_cluster` on demand.
 - **Cost-Sensitive & Local-First Workflows**: Zero configuration, no background daemon, and no external API keys required.
 
-#### Budget Guide (Aligned with `v0.5.1`)
+#### Budget Guide (Aligned with `v0.5.2`)
 
 | Scenario / Mode | Recommended `budget` | Key Behavior & Transport Guard |
 | :--- | :---: | :--- |
@@ -351,7 +362,7 @@ Evaluated on cross-file call-graph tracing and code-patching tasks across three 
 | **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
 | **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
 
-> **Note**: In `v0.5.1` (and `v0.4.8+`), `ctxslice-mcp` intentionally defaults to `8,000` tokens + `38,000` max inline chars so single-turn MCP responses never spill to temp files; agents can follow up with targeted `query` or `expand_skeleton_cluster` calls when multi-hop context is needed.
+> **Note**: In `v0.5.2` (continuing `v0.4.8+` MCP defaults), `ctxslice-mcp` defaults to `8,000` tokens + `38,000` max inline chars with strict `used <= budget` enforcement and automatic `[Budget Notice]` self-correction hints when focal implementations require a larger budget.
 
 ---
 
@@ -376,7 +387,7 @@ Released under the [MIT License](./LICENSE).
 > **專為 AI 程式開發打造之精準結構化切片與 1-Tool MCP 大腦外掛**  
 > 在 AI Agent 讀取大型專案前，ContextSlice 透過本地**結構解析（Structural Parsing）**建立依賴呼叫圖——空查詢或未命中時回傳精準防呆的**雙狀態目錄樹**，命中時僅輸出**目標完整程式碼與 1/2-Hop 關聯外框**，剩餘預算直接留白省錢、絕不硬塞無關檔案。
 
-🌐 **Language / 語言**: [English](#contextslice-studio-v051) · **繁體中文**
+🌐 **Language / 語言**: [English](#contextslice-studio-v052) · **繁體中文**
 
 ---
 
@@ -424,6 +435,7 @@ Released under the [MIT License](./LICENSE).
 - **BM25 詞頻飽和、結構位階強加權與條件式資源檔降權（`v0.5.1`）**：導入 BM25 風格詞頻飽和上限（前 3 次線性計分，第 4 次起急遽衰減且總等效上限嚴格 `< 5.0`），杜絕常數表、i18n 字典與圖片資源清單灌水霸榜；將 AST 符號宣告名稱與檔名提升至 `5x–8x` 權重，並拆分程式碼識別字與字串字面值通道（顯著壓低字串常數權重）；僅在 `query` 本身未明確包含 `asset`、`catalog`、`icon`、`i18n`、`locale`、`fixture`、`mock` 時才對資源檔套用 `0.4x` 降權。
 - **兩階段純文字預過濾與按需惰性 AST 解析（`v0.5.1`）**：在非單檔 Outline 且有 `query` 時，先保留駝峰／蛇形拆詞提取標準化詞根，進行極速大小寫不敏感純文字剪枝後才啟動 Tree-sitter／AST 解析；若第 1 階段 0 命中則自動退回全量模糊掃描，並按需為 1-Hop 直接依賴鄰居檔執行 AST 解析（全程純記憶體無磁碟快取）。
 - **擴充預設忽略清單與 TS/JS Dotted 方法展開修復（`v0.5.1`）**：網頁版、CLI 與 MCP 同步新增忽略 `deps`、`third_party`、`vendor`、`target`、`build`、`cmake-build-debug`、`cmake-build-release` 目錄，避開大型 C/C++/Rust 第三方原始碼；並於 `expand_skeleton_cluster` 支援 TS/JS 類別與箭頭欄位方法的 `ClassName.method` ↔ 裸名 `method` 雙向精準比對展開。
+- **全流程嚴格預算硬護欄、焦點折疊提示與純資料檔降權截斷（`v0.5.2`）**：在焦點配置、1-Hop、Header/Footer、`autoExpand` 與 `expand_skeleton_cluster` 全階段嚴格執行 `used <= budget`（預留 `0.98x` 安全邊際與 XML 外殼額度）；維持焦點 AST 優先抽取（強化 Kotlin 修飾詞／巢狀類別解析以精準捕捉 `OkHttpClient.newCall` 等深處定義），若焦點實作本身超過預算則自動折疊超出區段並於頂部／`<note>` 附上 `[Budget Notice]` 精確建議所需 `budget >= <N>`；同時將 `.json`/`.csv`/`.yaml`/`.toml`/`.lock` 等純資料與鎖檔降權於原始碼與 `.md` 文件之後，並禁止超過 `100` 行的資料檔整份展開（僅保留 `±4` 行極小視窗）。
 - **網頁版純淨空狀態與動態智慧熱點標籤**：不內建任何假範例專案；初始僅顯示極簡清晰的「匯入本機資料夾 / 選擇檔案 / 貼上程式碼」一步行動卡片，匯入真實專案後自動掃描檔名與高頻業務詞根，於搜尋列下方產生 4～6 個雙語可點擊標籤。
 
 ---
@@ -516,7 +528,8 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 │   └── publish-npm.yml                  # 推送 v* 標籤自動同步版號並發布 npm
 ├── scripts/
 │   ├── build-cli.mjs                    # 建置獨立 CLI/MCP 並自動同步 CLI 版號
-│   └── test-v051.ts                     # v0.5.1 回歸與單元測試套件（tsx --test）
+│   ├── test-v051.ts                     # v0.5.1 排序飽和、預過濾與 dotted 展開測試套件
+│   └── test-v052.ts                     # v0.5.2 預算護欄、焦點折疊與資料檔截斷測試套件
 ├── packages/cli/                        # 零依賴 @grundy40/contextslice npm 套件
 │   ├── package.json                     # bin 映射設定 (contextslice, ctxslice, ctxslice-mcp)
 │   ├── README.md                        # 純英文 npm 套件頁面說明
@@ -587,6 +600,15 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.5.2`（2026-11-30）
+- **全流程嚴格預算硬上限（`used <= budget`）＋ 超額焦點折疊與 `[Budget Notice]` 動態提示**：
+  - 於焦點分配、1-Hop 鄰居展開、`<file_headers>` / `<file_footers>`、`autoExpand`、`expand_skeleton_cluster` 及最終 XML 組裝後檢查全面導入剩餘額度把關（預留 `safeBudget = Math.floor(budget * 0.98)` 與標籤外殼保留空間），徹底杜絕 `8K` / `16K` / `32K` 預算穿透超標問題。
+  - 保留 `v0.5.1` 焦點函式／視窗優先抽取優勢，並強化 Kotlin 修飾詞與單行運算式函式／巢狀類別解析（精準抽取如 `OkHttpClient.newCall` 等深處定義），確保核心符號不被擠入 `omitted_top_matches`。
+  - 當連高優先級焦點實作本身都超過可用預算時，透過 `sliceFocalWindow` 自動保留核心簽名與高命中視窗並折疊超出區段，同時在輸出頂部 `<note>` 與網頁版橫幅附上 `[Budget Notice]`，精確回報目前已用、完整焦點所需總 Tokens 與建議重跑門檻（`budget >= <N>`）。
+- **純資料檔與設定／鎖檔降權與禁止整份展開**：
+  - 將 `.json`、`.jsonc`、`.json5`、`.csv`、`.tsv`、`.yaml`、`.yml`、`.toml`、`.xml`、`.lock`、`package-lock.json`、`yarn.lock`、`pnpm-lock.yaml` 等歸類為 `'data'` 角色並套用排序降權，確保真實原始碼與 `.md` 技術文件永遠排在純資料檔前面（除非查詢明確指定該資料檔名）。
+  - 禁止在主流程、`autoExpand` 或 `expand_skeleton_cluster` 將超過 `100` 行（或 `500` Tokens）的純資料檔整份倒出，統一以 `sliceDataFileWindow` 壓縮為命中行前後 `±4` 行極小視窗，且不誤觸發無效的 Budget 警告（已加入 `scripts/test-v052.ts` 完整驗證）。
 
 #### `v0.5.1`（2026-11-30）
 - **排序精準度優先：詞頻飽和（BM25 風格）＋ 結構位階強加權 ＋ 條件式資源檔降權**：
@@ -687,12 +709,12 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ### 9. 實戰基準測試、最佳適用場景、預算指南與架構邊界
 
 #### 最佳甜蜜點（The Sweet Spot）
-ContextSlice（`v0.5.1`）專為「全量塞檔會爆預算，但又不需要架設重型索引伺服器」的真實開發場景而設計：
+ContextSlice（`v0.5.2`）專為「全量塞檔會爆預算，但又不需要架設重型索引伺服器」的真實開發場景而設計：
 - **中小型專案（`10 KLOC – 50 KLOC`）**：專案已大到使用 `repomix` 全量打包會突破 100K+ Tokens，但又不必為此維護背景索引常駐服務或向量資料庫；本工具零依賴、開箱即用，可穩定省下 **70%–90%** Tokens。
 - **超大單一檔案（Large Monolithic / "God" Files，`1,000 – 15,000+` 行）**：結合 **Outline-First 策略**與 **38KB Inline 傳輸護欄**，空 `query` 讀取超大單檔時不會觸發 MCP Host 強制落地暫存檔截斷，而是先給 Agent 完整的單行 `<skeleton>` 符號地圖與 `Coverage` 覆蓋率摘要，再透過 `expand_skeleton_cluster` 按需展開實作細節。
 - **成本敏感與本機優先工作流（Local-First）**：零設定、無背景常駐程式（Daemon）、無需任何外部 API Key。
 
-#### v0.5.1 預算建議表
+#### v0.5.2 預算建議表
 
 | 使用模式 / 場景 | 建議 `budget` | 實際行為與傳輸護欄說明 |
 | :--- | :---: | :--- |
@@ -716,7 +738,7 @@ ContextSlice（`v0.5.1`）專為「全量塞檔會爆預算，但又不需要架
 | **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
 | **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
 
-> **補充說明**：`v0.5.1`（延續 `v0.4.8+` 規範）`ctxslice-mcp` 預設改採 `8,000` Tokens ＋ `38,000` 字元護欄，確保 MCP 單輪回傳穩定 Inline 交付；跨多跳呼叫鏈時可由 Agent 接續以 `query` 或 `expand_skeleton_cluster` 按需展開。
+> **補充說明**：`v0.5.2`（延續 `v0.4.8+` 規範）`ctxslice-mcp` 預設改採 `8,000` Tokens ＋ `38,000` 字元護欄，並於全流程嚴格守住 `used <= budget`；若核心焦點實作超出當前預算，系統會自動折疊並附上 `[Budget Notice]` 指引 Agent 以建議預算重試。
 
 ---
 
