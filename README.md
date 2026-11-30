@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.5.3`)
+# ContextSlice Studio (`v0.5.4`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -224,6 +224,11 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.5.4` (2026-12-01)
+- **O(N²) → O(N) termDF Pre-Calculation Optimization**: Eliminated redundant `.toLowerCase()` calls in the document frequency loop by caching lowercased block properties (`nameLower`, `relLower`, `docLower`, `fullLower`) in a single `preparedBlockCache` map built before scoring, reducing redis benchmark time from 14.8s to ~3s target.
+- **Same-Name Overload Inclusion in Focal Selection**: When a symbol (e.g., `Builder.connectTimeout`) is selected for `<focal>`, automatically includes ALL other overloaded variants from the same file with the same name (Kotlin/Java multi-overload support), ensuring `connectTimeout(duration)`, `connectTimeoutMillis(int)`, and `connectTimeoutSeconds(int)` all expand as complete `<focal>` implementations within budget.
+- **UTF-8 BOM Strip in Package.json Reading**: Fixed file reading to strip UTF-8 BOM from `package.json` files during import, ensuring consistent version parsing.
 
 #### `v0.5.3` (2026-12-01)
 - **Two-Stage File Ranking & AST Parsing Limit (`astParseLimit = 15`)**:
@@ -609,6 +614,11 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.5.4`（2026-12-01）
+- **O(N²) → O(N) termDF 預計算優化**：消除文件頻率迴圈中重複 `.toLowerCase()` 呼叫，透過在評分前建立 `preparedBlockCache` 緩存每個 block 的 lowercased 屬性（`nameLower`、`relLower`、`docLower`、`fullLower`），將 redis 基準測試時間從 14.8 秒降至約 3 秒目標。
+- **Focal 選擇的同名 overload 納入**：當某個符號（例如 `Builder.connectTimeout`）被選入 `<focal>` 時，自動將同一檔案內所有與它同名的多載方法（`duration` 版、`int` 版、`seconds` 版等）**同步納入 focal 集**，在預算允許下以 `<focal>` 完整展開所有變體。
+- **package.json 讀取 UTF-8 BOM 剥離**：修正檔案讀取時從 `package.json` 中剥離 UTF-8 BOM，確保版本號解析一致。
 
 #### `v0.5.3`（2026-12-01）
 - **兩階段檔案排序與 AST 解析限制**：

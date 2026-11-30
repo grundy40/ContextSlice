@@ -3137,16 +3137,29 @@ function assembleContextSliceXml(opts) {
     };
   });
 
+  // v0.5.4: Pre-cache lowercased block properties to eliminate O(N²) to O(N) redundancy
+  // Each block's .toLowerCase() is now computed once, avoiding repeated calls in termDF loop
+  const preparedBlockCache = preparedBlocks.map((b) => ({
+    b,
+    nameLower: b.name.toLowerCase(),
+    shortLower: b.name.toLowerCase().includes('.') ? b.name.toLowerCase().split('.').pop() : b.name.toLowerCase(),
+    relLower: b.filePath.toLowerCase(),
+    fileBaseName: b.filePath.toLowerCase().split('/').pop() || b.filePath.toLowerCase(),
+    fileStem: (b.filePath.toLowerCase().split('/').pop() || b.filePath.toLowerCase()).replace(/\.[^.]+$/, ''),
+    docLower: String(b.docComment || '').toLowerCase(),
+    fullLower: b.full.toLowerCase()
+  }));
+
   const totalBlocks = Math.max(1, preparedBlocks.length);
   const termDF = {};
   for (const t of terms) {
     let df = 0;
-    for (const b of preparedBlocks) {
+    for (const pb of preparedBlockCache) {
       if (
-        b.name.toLowerCase().includes(t) ||
-        b.filePath.toLowerCase().includes(t) ||
-        (b.docComment && b.docComment.toLowerCase().includes(t)) ||
-        b.full.toLowerCase().includes(t)
+        pb.nameLower.includes(t) ||
+        pb.relLower.includes(t) ||
+        (pb.b.docComment && pb.docLower.includes(t)) ||
+        pb.fullLower.includes(t)
       ) {
         df++;
       }
@@ -3155,15 +3168,16 @@ function assembleContextSliceXml(opts) {
   }
 
   const wantsResourceFiles = doesQueryWantResourceFiles(rawQuery);
-  const baseScored = preparedBlocks.map((b) => {
-    const nameLower = b.name.toLowerCase();
-    const shortLower = nameLower.includes('.') ? nameLower.split('.').pop() : nameLower;
+  const baseScored = preparedBlockCache.map((pb) => {
+    const b = pb.b;
+    const nameLower = pb.nameLower;
+    const shortLower = pb.shortLower;
     const nameWords = splitIdentifierWords(b.name);
-    const relLower = b.filePath.toLowerCase();
-    const fileBaseName = relLower.split('/').pop() || relLower;
-    const fileStem = fileBaseName.replace(/\.[^.]+$/, '');
+    const relLower = pb.relLower;
+    const fileBaseName = pb.fileBaseName;
+    const fileStem = pb.fileStem;
     const fileNameWords = splitIdentifierWords(fileStem);
-    const docLower = String(b.docComment || '').toLowerCase();
+    const docLower = pb.docLower;
     const isPlainOrDoc = PLAIN_TEXT_CONFIG_EXT_RE.test(b.filePath) || DOC_EXT_RE.test(b.filePath) || HTML_EXT_RE.test(b.filePath) || b.isDataOrLock;
     const channels = extractCodeAndStringChannels(b.full, isPlainOrDoc, b.filePath);
     let score = 0;
@@ -3397,6 +3411,23 @@ function assembleContextSliceXml(opts) {
         if (hasFullParent) continue;
       }
       focalSet.add(idx);
+    }
+  }
+
+  // v0.5.4: Same-name overload inclusion - find all same-name variants and include them all
+  // When a symbol (e.g., Builder.connectTimeout) is focal, include ALL overloaded variants
+  // from the same file with the same name (Kotlin/Java multi-overload support)
+  for (const fid of [...focalSet]) {
+    const fb = scored[fid];
+    const fp = fb.filePath;
+    const fn = fb.name;
+    // Find all other same-name symbols in the same file
+    for (let i = 0; i < scored.length; i++) {
+      if (i === fid) continue;
+      const s = scored[i];
+      if (s.filePath === fp && s.name === fn && s.score > 0 && s.role === 'source') {
+        focalSet.add(i);
+      }
     }
   }
 
