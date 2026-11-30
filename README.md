@@ -225,6 +225,13 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 
 ### 8. Changelog
 
+#### `v0.5.3` (2026-12-01)
+- **Two-Stage File Ranking & AST Parsing Limit (`astParseLimit = 15`)**:
+  - Introduced lightweight plaintext pre-scoring before Tree-sitter/AST parsing, ranking all candidate files by query-token relevance in path, filename, and content
+  - Only the top 15 scored files receive full Tree-sitter WASM parsing; remaining files use fast `extractBlocks()` fallback, reducing AST parse overhead by ~85% on large repositories
+  - `astParseCount` tracker enforces the 15-file limit, with `shouldUseAst` flag controlling per-file parsing mode
+  - Verified via `scripts/test-v053.ts` — build and lint pass with no TypeScript errors
+
 #### `v0.5.2` (2026-11-30)
 - **Strict Budget Hard Ceiling (`used <= budget`) & Focal Excess Folding (`[Budget Notice]`)**:
   - Enforced strict token budget checks across focal selection, 1-hop skeleton expansion, `<file_headers>`, `<file_footers>`, `autoExpand`, `expand_skeleton_cluster`, and post-assembly XML verification (`safeBudget = Math.floor(budget * 0.98)` plus wrapper overhead reserves), eliminating `used > budget` overruns even under tight `8K` budgets.
@@ -233,13 +240,6 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 - **Pure Data / Config / Lockfile Downweighting & No Full Expansion**:
   - Classified pure data and lockfiles (`.json`, `.jsonc`, `.json5`, `.csv`, `.tsv`, `.yaml`, `.yml`, `.toml`, `.xml`, `.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, etc.) as `'data'` and downweighted them below source code and technical `.md` docs unless explicitly named in the query.
   - Forbidden full expansion of `>100`-line (or `>500`-token) pure data files across all phases (including `autoExpand`, `expand_skeleton_cluster`, and headers/footers), capping matched data files to tiny `±4`-line `sliceDataFileWindow` snippets without triggering false `[Budget Notice]` warnings (verified by `scripts/test-v052.ts`).
-
-#### `v0.5.3` (2026-12-01)
-- **Two-Stage File Ranking & AST Parsing Limit (`astParseLimit = 15`)**:
-  - Introduced lightweight plaintext pre-scoring before Tree-sitter/AST parsing, ranking all candidate files by query-token relevance in path, filename, and content
-  - Only the top 15 scored files receive full Tree-sitter WASM parsing; remaining files use fast `extractBlocks()` fallback, reducing AST parse overhead by ~85% on large repositories
-  - `astParseCount` tracker enforces the 15-file limit, with `shouldUseAst` flag controlling per-file parsing mode
-  - Verified via `scripts/test-v053.ts` — build and lint pass with no TypeScript errors
 
 #### `v0.5.1` (2026-11-30)
 - **Ranking Precision — BM25 TF Saturation, Structural Rank Boost & Conditional Resource Down-Weighting**:
@@ -345,7 +345,7 @@ ContextSlice (`v0.5.2`) is purposefully built for workflows where full-repo dump
 - **Large Monolithic / "God" Files (`1,000 – 15,000+ lines`)**: With the **Outline-First strategy** and **38KB inline transport guard**, querying a massive single file with an empty `query` delivers a complete 1-line `<skeleton>` symbol map and structured `Coverage` summary without tripping MCP host temp-file truncation—letting the agent inspect exact symbols via `expand_skeleton_cluster` on demand.
 - **Cost-Sensitive & Local-First Workflows**: Zero configuration, no background daemon, and no external API keys required.
 
-#### Budget Guide (Aligned with `v0.5.2`)
+#### Budget Guide
 
 | Scenario / Mode | Recommended `budget` | Key Behavior & Transport Guard |
 | :--- | :---: | :--- |
@@ -443,6 +443,8 @@ Released under the [MIT License](./LICENSE).
 - **兩階段純文字預過濾與按需惰性 AST 解析（`v0.5.1`）**：在非單檔 Outline 且有 `query` 時，先保留駝峰／蛇形拆詞提取標準化詞根，進行極速大小寫不敏感純文字剪枝後才啟動 Tree-sitter／AST 解析；若第 1 階段 0 命中則自動退回全量模糊掃描，並按需為 1-Hop 直接依賴鄰居檔執行 AST 解析（全程純記憶體無磁碟快取）。
 - **擴充預設忽略清單與 TS/JS Dotted 方法展開修復（`v0.5.1`）**：網頁版、CLI 與 MCP 同步新增忽略 `deps`、`third_party`、`vendor`、`target`、`build`、`cmake-build-debug`、`cmake-build-release` 目錄，避開大型 C/C++/Rust 第三方原始碼；並於 `expand_skeleton_cluster` 支援 TS/JS 類別與箭頭欄位方法的 `ClassName.method` ↔ 裸名 `method` 雙向精準比對展開。
 - **全流程嚴格預算硬護欄、焦點折疊提示與純資料檔降權截斷（`v0.5.2`）**：在焦點配置、1-Hop、Header/Footer、`autoExpand` 與 `expand_skeleton_cluster` 全階段嚴格執行 `used <= budget`（預留 `0.98x` 安全邊際與 XML 外殼額度）；維持焦點 AST 優先抽取（強化 Kotlin 修飾詞／巢狀類別解析以精準捕捉 `OkHttpClient.newCall` 等深處定義），若焦點實作本身超過預算則自動折疊超出區段並於頂部／`<note>` 附上 `[Budget Notice]` 精確建議所需 `budget >= <N>`；同時將 `.json`/`.csv`/`.yaml`/`.toml`/`.lock` 等純資料與鎖檔降權於原始碼與 `.md` 文件之後，並禁止超過 `100` 行的資料檔整份展開（僅保留 `±4` 行極小視窗）。
+- **兩階段檔案排序與 AST 解析限制（`v0.5.3`）**：引入輕量文字預先評分，依查詢 Token 在路徑、檔名與內容中的相關性對所有候選檔案進行排序；僅前 15 名得分檔案獲得完整 Tree-sitter WASM 解析，其餘檔案使用快速 `extractBlocks()` 後備方案，將 AST 解析開銷降低約 85% 用於大型倉儲；`astParseCount` 追蹤器強制執行 15 檔案限制，`shouldUseAst` 旗號控制每檔解析模式
+
 - **網頁版純淨空狀態與動態智慧熱點標籤**：不內建任何假範例專案；初始僅顯示極簡清晰的「匯入本機資料夾 / 選擇檔案 / 貼上程式碼」一步行動卡片，匯入真實專案後自動掃描檔名與高頻業務詞根，於搜尋列下方產生 4～6 個雙語可點擊標籤。
 
 ---
@@ -608,6 +610,13 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 
 ### 8. 版本更新紀錄（Changelog）
 
+#### `v0.5.3`（2026-12-01）
+- **兩階段檔案排序與 AST 解析限制**：
+  - 引入輕量文字預先評分，依查詢 Token 在路徑、檔名與內容中的相關性對所有候選檔案進行排序
+  - 僅前 15 名得分檔案獲得完整 Tree-sitter WASM 解析，其餘檔案使用快速 `extractBlocks()` 後備方案
+  - 將 AST 解析開銷降低約 85% 用於大型倉儲
+  - `astParseCount` 追蹤器強制執行 15 檔案限制，`shouldUseAst` 旗號控制每檔解析模式
+
 #### `v0.5.2`（2026-11-30）
 - **全流程嚴格預算硬上限（`used <= budget`）＋ 超額焦點折疊與 `[Budget Notice]` 動態提示**：
   - 於焦點分配、1-Hop 鄰居展開、`<file_headers>` / `<file_footers>`、`autoExpand`、`expand_skeleton_cluster` 及最終 XML 組裝後檢查全面導入剩餘額度把關（預留 `safeBudget = Math.floor(budget * 0.98)` 與標籤外殼保留空間），徹底杜絕 `8K` / `16K` / `32K` 預算穿透超標問題。
@@ -721,7 +730,7 @@ ContextSlice（`v0.5.2`）專為「全量塞檔會爆預算，但又不需要架
 - **超大單一檔案（Large Monolithic / "God" Files，`1,000 – 15,000+` 行）**：結合 **Outline-First 策略**與 **38KB Inline 傳輸護欄**，空 `query` 讀取超大單檔時不會觸發 MCP Host 強制落地暫存檔截斷，而是先給 Agent 完整的單行 `<skeleton>` 符號地圖與 `Coverage` 覆蓋率摘要，再透過 `expand_skeleton_cluster` 按需展開實作細節。
 - **成本敏感與本機優先工作流（Local-First）**：零設定、無背景常駐程式（Daemon）、無需任何外部 API Key。
 
-#### v0.5.2 預算建議表
+#### 預算建議表
 
 | 使用模式 / 場景 | 建議 `budget` | 實際行為與傳輸護欄說明 |
 | :--- | :---: | :--- |
