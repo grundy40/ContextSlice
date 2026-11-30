@@ -17,12 +17,18 @@ import {
   invokeSkeletonExpansionMcpTool,
 } from './skeletonExpansion';
 
-import { tokenizeCJK2gram, bilingualLookup, MULTILINGUAL_SCRIPT_RE, UNSEGMENTED_SCRIPT_RE } from './cjkTokenizer';
-
-/** 檢測文本是否包含 CJK 漢字、日文假名、韓文諺文或泰文字符（無空白分隔文字系統） */
-function containsCJK(text: string): boolean {
-  return UNSEGMENTED_SCRIPT_RE.test(text);
-}
+import { bilingualLookup, MULTILINGUAL_SCRIPT_RE } from './cjkTokenizer';
+import {
+  computeSaturatedTf,
+  countOccurrences,
+  doesQueryWantResourceFiles,
+  ENGLISH_CONVERSATIONAL_STOPWORDS as EN_CONVERSATIONAL_STOPWORDS,
+  extractCodeAndStringChannels,
+  extractNormalizedQueryTokens,
+  isResourceOrCatalogFile,
+  splitIdentifierWords,
+  SYNTAX_NOISE_WORDS,
+} from './scoringUtils';
 
 const PLAIN_TEXT_CONFIG_EXT_RE = /\.(json|jsonc|json5|yaml|yml|toml|ini|cfg|conf|xml|properties|txt)$/i;
 const DOC_EXT_RE = /\.(md|mdx|markdown|rst|adoc|asciidoc)$/i;
@@ -48,75 +54,16 @@ function getQueryRoleIntents(query: string): { wantsDocs: boolean; wantsTests: b
   };
 }
 
-const EN_CONVERSATIONAL_STOPWORDS = new Set([
-  'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'am',
-  'to', 'of', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'as', 'into', 'about',
-  'how', 'why', 'what', 'when', 'where', 'who', 'which', 'whom', 'whose',
-  'can', 'could', 'would', 'should', 'will', 'shall', 'may', 'might', 'must',
-  'do', 'does', 'did', 'done', 'doing', 'have', 'has', 'had', 'having',
-  'please', 'pls', 'help', 'me', 'my', 'we', 'our', 'you', 'your', 'they', 'their',
-  'it', 'its', 'this', 'that', 'these', 'those', 'there', 'here',
-  'and', 'or', 'but', 'so', 'than', 'too', 'very', 'just', 'only', 'also',
-  'fix', 'modify', 'want', 'need', 'tell',
-]);
-
-const SYNTAX_NOISE_WORDS = new Set([
-  'class', 'def', 'function', 'func', 'fn', 'struct', 'interface', 'type', 'enum',
-  'const', 'let', 'var', 'async', 'await', 'import', 'export', 'return',
-  'public', 'private', 'protected', 'static',
-]);
-
-const ZH_CONVERSATIONAL_STOPWORDS_RE =
-  /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|[的了嗎呢啊吧著着過把被給跟與及]|ですか|ますか|について|どのように|どうして|なぜ|ください|お願い|해주세요|하세요|입니다|습니다|어떻게|무엇/g;
-
 function expandQueryTerms(query: string): string[] {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
+  const baseTerms = extractNormalizedQueryTokens(query);
+  if (baseTerms.length === 0) return [];
 
-  const tokens = new Set<string>();
-
-  // 1. 全球有空白分隔之語系詞彙（支援全語系 Unicode 字母、連字號、版號，安全濾除停用詞）
-  const wordParts = trimmed.toLowerCase().match(/[\p{L}\p{M}\p{N}_]+(?:[.-][\p{L}\p{M}\p{N}_]+)*/gu) ?? [];
-  for (const p of wordParts) {
-    if (UNSEGMENTED_SCRIPT_RE.test(p)) continue;
-    if (p.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(p)) {
-      tokens.add(p);
-      if (/^v\d/.test(p) && p.length >= 3) {
-        tokens.add(p.slice(1));
-      }
-      if (p.includes('.') || p.includes('-')) {
-        for (const sub of p.split(/[.-]/)) {
-          if (sub.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(sub)) {
-            tokens.add(sub);
-          }
-        }
-      }
-      const camelSub = p.replace(/([0-9\p{Ll}])(\p{Lu})/gu, '$1 $2').split(/\s+/);
-      if (camelSub.length > 1) {
-        for (const cs of camelSub) {
-          if (cs.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(cs)) tokens.add(cs);
-        }
-      }
-    }
-  }
-
-  // 2. 無空白分隔文字系統（中日韓 CJK + 泰文）：Unicode 腳本邊界切分 + 滑動 2-gram 分詞
-  if (containsCJK(trimmed)) {
-    const cleanedCjk = trimmed.replace(ZH_CONVERSATIONAL_STOPWORDS_RE, ' ');
-    if (containsCJK(cleanedCjk)) {
-      const cjkTerms = tokenizeCJK2gram(cleanedCjk);
-      cjkTerms.forEach((term) => tokens.add(term));
-    }
-  }
-
-  // 3. 向後相容雙語擴展介面（v0.5.0 起已移除硬編碼詞表，由混合查詢與註解檢索承接）
-  const allTerms = Array.from(tokens);
-  for (const term of allTerms) {
+  const tokens = new Set<string>(baseTerms);
+  for (const term of baseTerms) {
     const bilingual = bilingualLookup(term);
     bilingual.forEach((t) => tokens.add(t));
   }
 
-  // 4. Filter pure syntax keywords (class, def, function...) whenever non-syntax identifiers exist
   const collected = Array.from(tokens);
   const nonSyntax = collected.filter((t) => !SYNTAX_NOISE_WORDS.has(t));
   return nonSyntax.length > 0 ? nonSyntax : collected;
@@ -580,6 +527,7 @@ export function scoreNodeRelevance(
   allNodes: AstSymbolNode[] = [],
   roleIntents: { wantsDocs: boolean; wantsTests: boolean } = { wantsDocs: false, wantsTests: false },
   intent: 'symbol' | 'text' = 'text',
+  wantsResourceFiles = false,
 ): number {
   if (queryTerms.length === 0) return 0;
   const totalNodes = Math.max(1, allNodes.length);
@@ -602,9 +550,21 @@ export function scoreNodeRelevance(
 
   const haystackName = node.name.toLowerCase();
   const shortName = haystackName.includes('.') ? haystackName.split('.').pop()! : haystackName;
+  const nameWords = splitIdentifierWords(node.name);
   const haystackPath = node.filePath.toLowerCase();
+  const fileBaseName = haystackPath.split('/').pop() ?? haystackPath;
+  const fileStem = fileBaseName.replace(/\.[^.]+$/, '');
+  const fileNameWords = splitIdentifierWords(fileStem);
   const haystackDoc = node.docComment.toLowerCase();
-  const haystackBody = node.fullCode.toLowerCase();
+  const isPlainOrDoc =
+    PLAIN_TEXT_CONFIG_EXT_RE.test(node.filePath) ||
+    DOC_EXT_RE.test(node.filePath) ||
+    /\.(html?|xhtml)$/i.test(node.filePath);
+  const { codeOnlyLower, stringOnlyLower, commentOnlyLower } = extractCodeAndStringChannels(
+    node.fullCode,
+    isPlainOrDoc,
+    node.filePath,
+  );
 
   let score = 0;
   let matchedTerms = 0;
@@ -617,32 +577,53 @@ export function scoreNodeRelevance(
 
     let termScore = 0;
     let termHit = false;
-    // 1. 名稱精確匹配（含 Method 短名精確匹配如 Timeout.__init__ 命中 __init__）
-    if (haystackName === term || shortName === term) {
-      termScore += isCjkMatch ? 46 : 44;
-      termHit = true;
-    } else if (haystackName.includes(term)) {
-      termScore += isCjkMatch ? 24 : 22;
-      termHit = true;
+
+    // 1. AST Symbol Declaration Name Boost (5x - 8x over general body/string hits)
+    if (node.kind !== 'module') {
+      if (haystackName === term || shortName === term) {
+        termScore += isCjkMatch ? 66 : 64;
+        termHit = true;
+      } else if (nameWords.includes(term)) {
+        termScore += isCjkMatch ? 44 : 42;
+        termHit = true;
+      } else if (haystackName.includes(term)) {
+        termScore += isCjkMatch ? 28 : 26;
+        termHit = true;
+      }
     }
 
-    // 2. 路徑匹配
-    if (haystackPath.includes(term)) {
+    // 2. Filename & Path Boost (strong boost for matching file stem/filename)
+    if (fileStem === term) {
+      termScore += isCjkMatch ? 42 : 40;
+      termHit = true;
+    } else if (fileNameWords.includes(term) || fileBaseName.includes(term)) {
+      termScore += isCjkMatch ? 28 : 26;
+      termHit = true;
+    } else if (haystackPath.includes(term)) {
       termScore += isCjkMatch ? 10 : 8;
       termHit = true;
     }
 
-    // 3. 註解/Docstring 匹配
-    if (haystackDoc.includes(term)) {
+    // 3. Docstring / Comment Match
+    if (haystackDoc.includes(term) || commentOnlyLower.includes(term)) {
       termScore += isCjkMatch ? 8 : 6;
       termHit = true;
     }
 
-    // 4. 函式體內文本語義匹配 (BM25-like saturation)
-    const occ = haystackBody.split(term).length - 1;
-    if (occ > 0) {
-      termScore += Math.min(12, 3 * Math.log1p(occ));
+    // 4. Body Code Identifiers with BM25-style TF Saturation (first 3 linear, 4th+ decayed, cap < 5)
+    const codeOcc = countOccurrences(codeOnlyLower, term);
+    if (codeOcc > 0) {
+      termScore += computeSaturatedTf(codeOcc) * 2.5;
       termHit = true;
+    }
+
+    // 5. String Literals significantly demoted + TF-saturated to prevent catalog/i18n stuffing
+    if (stringOnlyLower) {
+      const strOcc = countOccurrences(stringOnlyLower, term);
+      if (strOcc > 0) {
+        termScore += computeSaturatedTf(strOcc) * 0.45;
+        termHit = true;
+      }
     }
 
     if (termHit) matchedTerms++;
@@ -653,14 +634,14 @@ export function scoreNodeRelevance(
     score *= 1 + 0.35 * (matchedTerms - 1);
   }
 
-  // 5. 偏好函式/方法/類別定義
+  // 6. Prefer function / method / class declarations
   if (score > 0 && (node.kind === 'function' || node.kind === 'method')) {
     score *= isCjkMatch ? 1.1 : 1.18;
   } else if (score > 0 && (node.kind === 'class' || node.kind === 'interface' || node.kind === 'type')) {
     score *= 1.08;
   }
 
-  // 6. CJK 中英雙語查詢加成
+  // 7. CJK hybrid English boost
   if (isCjkMatch) {
     const englishTerms = queryTerms.filter((t) => /^[a-z0-9_]+$/.test(t));
     if (englishTerms.length > 0) {
@@ -671,9 +652,12 @@ export function scoreNodeRelevance(
     }
   }
 
-  // 7. File-role weighting: symbol queries protect source definers; text queries keep doc ranking natural
+  // 8. File-role weighting & conditional resource/catalog down-weighting
   if (score > 0) {
-    const role = classifyFileRole(node.filePath);
+    let role = classifyFileRole(node.filePath);
+    if (wantsResourceFiles && role === 'test' && /(^|\/)fixtures?\//i.test(node.filePath) && !/(\.|_)(test|spec)\.[^/]+$|(^|\/)(tests?|__tests__|specs?)\//i.test(node.filePath)) {
+      role = 'source';
+    }
     if (intent === 'symbol') {
       if (role === 'doc' && !roleIntents.wantsDocs) score *= 0.12;
       else if (role === 'test' && !roleIntents.wantsTests) score *= 0.22;
@@ -682,6 +666,10 @@ export function scoreNodeRelevance(
       if (role === 'test' && !roleIntents.wantsTests) score *= 0.35;
       else if (role === 'doc') score *= 1.1;
       else if (role === 'source') score *= 1.15;
+    }
+
+    if (!wantsResourceFiles && isResourceOrCatalogFile(node.filePath)) {
+      score *= 0.4;
     }
   }
 
@@ -1041,6 +1029,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   const queryTerms = expandQueryTerms(query);
   const roleIntents = getQueryRoleIntents(query);
+  const wantsResourceFiles = doesQueryWantResourceFiles(query);
   const { symbolTableExact, symbolBestStrength, defSymbolsByFileId, parsedDefSymbolsByFileId } =
     buildWebSymbolRegistry(nodes);
   const { intent, matchedSymbolTokensExact } = detectWebQueryIntent(query, symbolTableExact);
@@ -1128,7 +1117,10 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   const baseScores = new Map<string, number>();
   const matchedTermsById = new Map<string, number>();
   for (const node of nodes) {
-    baseScores.set(node.id, scoreNodeRelevance(node, queryTerms, nodes, roleIntents, intent));
+    baseScores.set(
+      node.id,
+      scoreNodeRelevance(node, queryTerms, nodes, roleIntents, intent, wantsResourceFiles),
+    );
     matchedTermsById.set(node.id, countNodeMatchedTerms(node, queryTerms));
   }
 

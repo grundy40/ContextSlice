@@ -8,6 +8,7 @@ import {
   SupportedLanguage,
   SymbolKind,
 } from '../types/context';
+import { prefilterFilesByQuery } from './scoringUtils';
 
 /**
  * Zero-dependency BPE-aligned token estimator mirroring tiktoken (cl100k_base heuristics).
@@ -2722,8 +2723,108 @@ function parseMarkdownDocNodes(file: CodeFile): AstSymbolNode[] {
   return [...fencedNodes, moduleNode].sort((a, b) => a.startLine - b.startLine);
 }
 
+export interface CachedParsedFile {
+  file: CodeFile;
+  nodes: AstSymbolNode[];
+  imports: FileImport[];
+}
+
+export interface ParseWorkspaceOptions {
+  query?: string;
+  singleFileOutline?: boolean;
+  parsedFileCache?: Map<string, CachedParsedFile>;
+}
+
+function parseSingleFile(
+  file: CodeFile,
+  allFiles: CodeFile[],
+  cache?: Map<string, CachedParsedFile>,
+): { nodes: AstSymbolNode[]; imports: FileImport[] } {
+  const cached = cache?.get(file.path);
+  if (cached && cached.file.content === file.content && cached.file.id === file.id) {
+    return { nodes: cached.nodes, imports: cached.imports };
+  }
+
+  let extracted: AstSymbolNode[] = [];
+  let imports: FileImport[] = [];
+
+  if (DOC_FILE_EXT_RE.test(file.path)) {
+    imports = [];
+    extracted = parseMarkdownDocNodes(file);
+  } else if (CONFIG_FILE_EXT_RE.test(file.path)) {
+    imports = [];
+    extracted = [];
+  } else if (file.language === 'typescript' || file.language === 'javascript') {
+    imports = parseTsJsImports(file.content).map((imp) => ({
+      ...imp,
+      resolvedFileId: resolveImportPath(file.path, imp.rawSpecifier, allFiles),
+    }));
+    extracted = parseTsJsSymbols(file);
+  } else if (file.language === 'python') {
+    imports = parsePythonImports(file.content, allFiles);
+    extracted = parsePythonSymbols(file);
+  } else if (file.language === 'go') {
+    imports = parseGoImports(file.content, allFiles);
+    extracted = parseGoSymbols(file);
+  } else if (file.language === 'c' || file.language === 'cpp') {
+    imports = parseCIncludes(file.path, file.content, allFiles);
+    extracted = parseCCppSymbols(file);
+  } else if (file.language === 'swift') {
+    imports = [];
+    extracted = parseSwiftSymbols(file);
+  } else if (file.language === 'php') {
+    imports = parsePhpImports(file.path, file.content, allFiles);
+    extracted = parsePhpSymbols(file);
+  } else if (file.language === 'html') {
+    imports = parseHtmlImports(file.path, file.content, allFiles);
+    extracted = parseHtmlSymbols(file);
+  } else {
+    imports = [];
+    extracted = extractCodeNodesForLanguage(file);
+  }
+
+  // Tag all structural non-module nodes from real code parsers as 'parsed' unless already marked 'fenced'
+  for (const node of extracted) {
+    if (node.kind !== 'module' && !node.defStrength) {
+      node.defStrength = 'parsed';
+    }
+  }
+
+  // Fallback: if a file has no extracted top-level symbols, represent the file itself as a module node
+  if (extracted.length === 0) {
+    const lines = file.content.split('\n');
+    const previewSkeleton =
+      lines.length > 16
+        ? `${lines.slice(0, 8).join('\n')}\n// ... ${lines.length - 8} lines folded`
+        : file.content;
+    extracted.push({
+      id: `${file.id}::module@1`,
+      fileId: file.id,
+      filePath: file.path,
+      name: file.path.split('/').pop() ?? file.path,
+      qualifiedName: file.path,
+      kind: 'module',
+      exported: true,
+      startLine: 1,
+      endLine: file.lineCount,
+      lineCount: file.lineCount,
+      fullCode: file.content,
+      skeletonCode: previewSkeleton,
+      rawTokens: file.rawTokens,
+      skeletonTokens: estimateTokens(previewSkeleton),
+      mapTokens: estimateTokens(`${file.path} (${file.lineCount} lines)`),
+      docComment: '',
+      referencedIdentifiers: extractIdentifiers(file.content, ''),
+    });
+  }
+
+  cache?.set(file.path, { file, nodes: extracted, imports });
+  return { nodes: extracted, imports };
+}
+
 export function parseWorkspaceFiles(
   rawFiles: Array<{ path: string; content: string }>,
+  options?: ParseWorkspaceOptions,
 ): ParsedWorkspace {
   const files: CodeFile[] = rawFiles.map((rf, idx) => {
     const cleanPath = rf.path.replace(/^\/+/, '');
@@ -2742,80 +2843,75 @@ export function parseWorkspaceFiles(
 
   const nodes: AstSymbolNode[] = [];
   const fileImports: Record<string, FileImport[]> = {};
+  const cache = options?.parsedFileCache ?? new Map<string, CachedParsedFile>();
+  const trimmedQuery = String(options?.query || '').trim();
+  const shouldPrefilter = Boolean(trimmedQuery) && !options?.singleFileOutline && files.length > 1;
 
-  for (const file of files) {
-    let extracted: AstSymbolNode[] = [];
-    if (DOC_FILE_EXT_RE.test(file.path)) {
-      fileImports[file.id] = [];
-      extracted = parseMarkdownDocNodes(file);
-    } else if (CONFIG_FILE_EXT_RE.test(file.path)) {
-      fileImports[file.id] = [];
-      extracted = [];
-    } else if (file.language === 'typescript' || file.language === 'javascript') {
-      fileImports[file.id] = parseTsJsImports(file.content).map((imp) => ({
-        ...imp,
-        resolvedFileId: resolveImportPath(file.path, imp.rawSpecifier, files),
-      }));
-      extracted = parseTsJsSymbols(file);
-    } else if (file.language === 'python') {
-      fileImports[file.id] = parsePythonImports(file.content, files);
-      extracted = parsePythonSymbols(file);
-    } else if (file.language === 'go') {
-      fileImports[file.id] = parseGoImports(file.content, files);
-      extracted = parseGoSymbols(file);
-    } else if (file.language === 'c' || file.language === 'cpp') {
-      fileImports[file.id] = parseCIncludes(file.path, file.content, files);
-      extracted = parseCCppSymbols(file);
-    } else if (file.language === 'swift') {
-      fileImports[file.id] = [];
-      extracted = parseSwiftSymbols(file);
-    } else if (file.language === 'php') {
-      fileImports[file.id] = parsePhpImports(file.path, file.content, files);
-      extracted = parsePhpSymbols(file);
-    } else if (file.language === 'html') {
-      fileImports[file.id] = parseHtmlImports(file.path, file.content, files);
-      extracted = parseHtmlSymbols(file);
-    } else {
-      fileImports[file.id] = [];
-      extracted = extractCodeNodesForLanguage(file);
+  let parsedFiles: CodeFile[] = files;
+  let prefilterMeta: ParsedWorkspace['prefilterMeta'];
+
+  if (shouldPrefilter) {
+    const { candidates, fallbackToAll } = prefilterFilesByQuery(files, trimmedQuery);
+    const fileById = new Map(files.map((f) => [f.id, f]));
+    const parsedFileIds = new Set<string>();
+    const candidateParsed: CodeFile[] = [];
+
+    // Stage 2a: Parse prefiltered candidates
+    for (const file of candidates) {
+      const parsed = parseSingleFile(file, files, cache);
+      fileImports[file.id] = parsed.imports;
+      nodes.push(...parsed.nodes);
+      parsedFileIds.add(file.id);
+      candidateParsed.push(file);
     }
 
-    // Tag all structural non-module nodes from real code parsers as 'parsed' unless already marked 'fenced'
-    for (const node of extracted) {
-      if (node.kind !== 'module' && !node.defStrength) {
-        node.defStrength = 'parsed';
+    // Stage 2b: Lazily parse 1-hop imported / same-package Go neighbor files on demand
+    const neighborIds = new Set<string>();
+    for (const file of candidateParsed) {
+      for (const imp of fileImports[file.id] ?? []) {
+        if (imp.resolvedFileId && !parsedFileIds.has(imp.resolvedFileId)) {
+          neighborIds.add(imp.resolvedFileId);
+        }
+      }
+      if (file.path.endsWith('.go')) {
+        const dir = file.path.split('/').slice(0, -1).join('/');
+        for (const other of files) {
+          if (
+            other.id !== file.id &&
+            !parsedFileIds.has(other.id) &&
+            other.path.endsWith('.go') &&
+            other.path.split('/').slice(0, -1).join('/') === dir
+          ) {
+            neighborIds.add(other.id);
+          }
+        }
       }
     }
 
-    // Fallback: if a file has no extracted top-level symbols, represent the file itself as a module node
-    if (extracted.length === 0) {
-      const lines = file.content.split('\n');
-      const previewSkeleton =
-        lines.length > 16
-          ? `${lines.slice(0, 8).join('\n')}\n// ... ${lines.length - 8} lines folded`
-          : file.content;
-      extracted.push({
-        id: `${file.id}::module@1`,
-        fileId: file.id,
-        filePath: file.path,
-        name: file.path.split('/').pop() ?? file.path,
-        qualifiedName: file.path,
-        kind: 'module',
-        exported: true,
-        startLine: 1,
-        endLine: file.lineCount,
-        lineCount: file.lineCount,
-        fullCode: file.content,
-        skeletonCode: previewSkeleton,
-        rawTokens: file.rawTokens,
-        skeletonTokens: estimateTokens(previewSkeleton),
-        mapTokens: estimateTokens(`${file.path} (${file.lineCount} lines)`),
-        docComment: '',
-        referencedIdentifiers: extractIdentifiers(file.content, ''),
-      });
+    const lazyNeighbors: CodeFile[] = [];
+    for (const nId of neighborIds) {
+      const nFile = fileById.get(nId);
+      if (!nFile) continue;
+      const parsed = parseSingleFile(nFile, files, cache);
+      fileImports[nFile.id] = parsed.imports;
+      nodes.push(...parsed.nodes);
+      parsedFileIds.add(nFile.id);
+      lazyNeighbors.push(nFile);
     }
 
-    nodes.push(...extracted);
+    parsedFiles = [...candidateParsed, ...lazyNeighbors];
+    prefilterMeta = {
+      totalFiles: files.length,
+      prefilteredFiles: candidates.length,
+      lazyParsedFiles: parsedFiles.length,
+      fallbackToAll,
+    };
+  } else {
+    for (const file of files) {
+      const parsed = parseSingleFile(file, files, cache);
+      fileImports[file.id] = parsed.imports;
+      nodes.push(...parsed.nodes);
+    }
   }
 
   // Build symbol-level & cross-file dependency edges
@@ -2889,7 +2985,7 @@ export function parseWorkspaceFiles(
   }
 
   // Ensure file-level imports without direct function call match still create an import edge to the primary symbol
-  for (const file of files) {
+  for (const file of parsedFiles) {
     const srcPrimary = nodes.find((n) => n.fileId === file.id);
     if (!srcPrimary) continue;
     for (const imp of fileImports[file.id] ?? []) {
@@ -2925,5 +3021,6 @@ export function parseWorkspaceFiles(
     fileImports,
     totalRawTokens,
     totalLines,
+    ...(prefilterMeta ? { prefilterMeta } : {}),
   };
 }

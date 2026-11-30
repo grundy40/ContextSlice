@@ -617,7 +617,7 @@ function extractBlocks(code, ext, fileName) {
       blocks.push({ name, kind, exported: isExported, startLine: actualStartLine, endLine: end + 1, full, skeleton, docComment });
       prevTopEndLine = Math.max(prevTopEndLine, end + 1);
       if (kind === 'class' && /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(e)) {
-        const classMembers = extractTsClassMembers(lines, i, end, isExported, maskCommentsAndStrings, findBraceEnd, findStatementEndLine);
+        const classMembers = extractTsClassMembers(lines, i, end, isExported, maskCommentsAndStrings, findBraceEnd, findStatementEndLine, name);
         if (classMembers.length > 0) blocks.push(...classMembers);
         i = end;
       } else if (kind !== 'class' && kind !== 'module') {
@@ -692,28 +692,42 @@ function tokenizeCJK2gram(text) {
   return results.length > 0 ? results : [raw.toLowerCase()];
 }
 function bilingualLookup(term) { return [term]; }
+const RESOURCE_FILE_TOKENS = new Set([
+  'asset', 'assets',
+  'catalog', 'catalogs',
+  'icon', 'icons',
+  'locale', 'locales',
+  'i18n', 'l10n',
+  'fixture', 'fixtures',
+  'mock', 'mocks', '__mocks__',
+  'translation', 'translations'
+]);
+const RESOURCE_QUERY_RE = /\b(assets?|catalogs?|icons?|locales?|i18n|l10n|fixtures?|mocks?|translations?)\b|圖示|图标|語系|语系|本地化|翻譯|翻译|假資料|假数据|資源|资源/i;
+
+function splitIdentifierWords(ident) {
+  return String(ident || '')
+    .replace(/([0-9\p{Ll}])(\p{Lu})/gu, '$1 $2')
+    .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, '$1 $2')
+    .replace(/[_\-./:]+/gu, ' ')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(w));
+}
+
 function expandQueryTerms(query) {
   const trimmed = String(query || '').trim();
   if (!trimmed) return [];
-  const q = trimmed.toLowerCase();
   const terms = new Set();
-  const wordParts = q.match(/[\p{L}\p{M}\p{N}_]+(?:[.-][\p{L}\p{M}\p{N}_]+)*/gu) || [];
+  const wordParts = trimmed.match(/[\p{L}\p{M}\p{N}_]+(?:[.-][\p{L}\p{M}\p{N}_]+)*/gu) || [];
   for (const p of wordParts) {
     if (UNSEGMENTED_SCRIPT_RE.test(p)) continue;
-    if (p.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(p)) {
-      terms.add(p);
-      if (/^v\d/.test(p) && p.length >= 3) terms.add(p.slice(1));
-      if (p.includes('.') || p.includes('-')) {
-        for (const sub of p.split(/[.-]/)) {
-          if (sub.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(sub)) terms.add(sub);
-        }
-      }
-      const camelSub = p.replace(/([0-9\p{Ll}])(\p{Lu})/gu, '$1 $2').split(/\s+/);
-      if (camelSub.length > 1) {
-        for (const cs of camelSub) {
-          if (cs.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(cs)) terms.add(cs);
-        }
-      }
+    const pLower = p.toLowerCase();
+    if (pLower.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(pLower)) {
+      terms.add(pLower);
+      if (/^v\d/.test(pLower) && pLower.length >= 3) terms.add(pLower.slice(1));
+    }
+    for (const sub of splitIdentifierWords(p)) {
+      if (!UNSEGMENTED_SCRIPT_RE.test(sub)) terms.add(sub);
     }
   }
   if (containsCJK(trimmed)) {
@@ -727,6 +741,209 @@ function expandQueryTerms(query) {
   const collected = [...terms].filter(Boolean);
   const nonSyntax = collected.filter((t) => !SYNTAX_NOISE_WORDS.has(t));
   return nonSyntax.length > 0 ? nonSyntax : collected;
+}
+
+function computeSaturatedTf(count) {
+  if (count <= 0) return 0;
+  if (count <= 3) return count;
+  const extra = count - 3;
+  return 3 + 2 * (extra / (extra + 4));
+}
+
+function countOccurrences(haystackLower, needleLower) {
+  if (!haystackLower || !needleLower) return 0;
+  let count = 0;
+  let pos = 0;
+  const step = needleLower.length;
+  while (true) {
+    const idx = haystackLower.indexOf(needleLower, pos);
+    if (idx === -1) break;
+    count++;
+    pos = idx + step;
+  }
+  return count;
+}
+
+function extractCodeAndStringChannels(code, isPlainOrDoc, filePath) {
+  if (!code) return { codeOnlyLower: '', stringOnlyLower: '', commentOnlyLower: '' };
+  if (isPlainOrDoc) return { codeOnlyLower: String(code).toLowerCase(), stringOnlyLower: '', commentOnlyLower: '' };
+  const lowerPath = String(filePath || '').toLowerCase();
+  const isHashCommentLang = /\.(py|pyw|rb|sh|bash|zsh|r|pl|pm|tf|hcl)$/i.test(lowerPath);
+  const isSql = /\.sql$/i.test(lowerPath);
+  const len = code.length;
+  const codeChars = [];
+  const strChunks = [];
+  const commentChunks = [];
+  let i = 0;
+  while (i < len) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === '/' && next === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      const end = nl === -1 ? len : nl;
+      commentChunks.push(code.slice(i + 2, end));
+      codeChars.push(' ');
+      i = end;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = code.indexOf('*/', i + 2);
+      const closeIdx = end === -1 ? len : end;
+      commentChunks.push(code.slice(i + 2, closeIdx));
+      codeChars.push(' ');
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (isSql && ch === '-' && next === '-') {
+      const nl = code.indexOf('\n', i + 2);
+      const end = nl === -1 ? len : nl;
+      commentChunks.push(code.slice(i + 2, end));
+      codeChars.push(' ');
+      i = end;
+      continue;
+    }
+    if (ch === '#' && isHashCommentLang) {
+      const nl = code.indexOf('\n', i + 1);
+      const end = nl === -1 ? len : nl;
+      commentChunks.push(code.slice(i + 1, end));
+      codeChars.push(' ');
+      i = end;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && next === ch && code[i + 2] === ch) {
+      const triple = ch + ch + ch;
+      const closeIdx = code.indexOf(triple, i + 3);
+      const end = closeIdx === -1 ? len : closeIdx;
+      strChunks.push(code.slice(i + 3, end));
+      codeChars.push(' ');
+      i = closeIdx === -1 ? len : closeIdx + 3;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '\x60') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < len) {
+        if (code[j] === '\\') { j += 2; continue; }
+        if (code[j] === quote) break;
+        if (quote !== '\x60' && code[j] === '\n') break;
+        j++;
+      }
+      strChunks.push(code.slice(i + 1, j));
+      codeChars.push(' ');
+      i = j < len && code[j] === quote ? j + 1 : j;
+      continue;
+    }
+    codeChars.push(ch);
+    i++;
+  }
+  return {
+    codeOnlyLower: codeChars.join('').toLowerCase(),
+    stringOnlyLower: strChunks.join(' ').toLowerCase(),
+    commentOnlyLower: commentChunks.join(' ').toLowerCase()
+  };
+}
+
+function doesQueryWantResourceFiles(rawQuery) {
+  const q = String(rawQuery || '').trim();
+  if (!q) return false;
+  if (RESOURCE_QUERY_RE.test(q)) return true;
+  return splitIdentifierWords(q).some((w) => RESOURCE_FILE_TOKENS.has(w));
+}
+
+function isResourceOrCatalogFile(filePath) {
+  const norm = String(filePath || '').replace(/\\/g, '/');
+  if (!norm) return false;
+  const rawTokens = norm
+    .replace(/([0-9\p{Ll}])(\p{Lu})/gu, '$1 $2')
+    .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return rawTokens.some((tok) => RESOURCE_FILE_TOKENS.has(tok));
+}
+
+function prefilterRecordsByQuery(records, rawQuery) {
+  const trimmed = String(rawQuery || '').trim();
+  if (!trimmed || records.length === 0) {
+    return { candidates: records, fallbackToAll: false, queryTokens: [] };
+  }
+  let queryTokens = expandQueryTerms(trimmed);
+  if (queryTokens.length === 0) queryTokens = [trimmed.toLowerCase()];
+  const matched = [];
+  for (const rec of records) {
+    const pathLower = String(rec.relPath || '').toLowerCase();
+    let hit = queryTokens.some((tok) => pathLower.includes(tok));
+    if (!hit) {
+      const contentLower = String(rec.content || '').toLowerCase();
+      hit = queryTokens.some((tok) => contentLower.includes(tok));
+    }
+    if (hit) matched.push(rec);
+  }
+  if (matched.length === 0) {
+    return { candidates: records, fallbackToAll: true, queryTokens };
+  }
+  return { candidates: matched, fallbackToAll: false, queryTokens };
+}
+
+function resolveDirectNeighborRelPaths(relPath, content, knownRelPathSet) {
+  const neighbors = new Set();
+  if (!content) return neighbors;
+  const normFrom = String(relPath || '').replace(/\\/g, '/');
+  const fromDirParts = normFrom.split('/').slice(0, -1);
+  const tryRelative = (spec) => {
+    const parts = spec.split('/');
+    const stack = [...fromDirParts];
+    for (const part of parts) {
+      if (!part || part === '.') continue;
+      if (part === '..') stack.pop();
+      else stack.push(part);
+    }
+    const base = stack.join('/');
+    const cands = [
+      base,
+      base + '.ts', base + '.tsx', base + '.js', base + '.jsx', base + '.mjs', base + '.cjs',
+      base + '/index.ts', base + '/index.tsx', base + '/index.js',
+      base + '.h', base + '.hpp', base + '.c', base + '.cpp', base + '.py', base + '.php'
+    ];
+    for (const c of cands) {
+      if (knownRelPathSet.has(c)) neighbors.add(c);
+    }
+  };
+  let m;
+  const tsImpRe = /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]|require\(\s*['"](\.[^'"]+)['"]\s*\)/g;
+  while ((m = tsImpRe.exec(content)) !== null) {
+    const spec = m[1] || m[2];
+    if (spec) tryRelative(spec);
+  }
+  const cIncRe = /^\s*#include\s+"([^"]+)"/gm;
+  while ((m = cIncRe.exec(content)) !== null) {
+    const spec = m[1];
+    tryRelative(spec.startsWith('.') ? spec : './' + spec);
+    for (const kr of knownRelPathSet) {
+      if (kr === spec || kr.endsWith('/' + spec)) neighbors.add(kr);
+    }
+  }
+  const pyFromRe = /^from\s+\.*([A-Za-z0-9_.]+)\s+import\s+/gm;
+  while ((m = pyFromRe.exec(content)) !== null) {
+    const modPath = m[1].replace(/\./g, '/');
+    for (const kr of knownRelPathSet) {
+      if (kr.endsWith(modPath + '.py') || kr.endsWith(modPath + '/__init__.py')) neighbors.add(kr);
+    }
+  }
+  const phpReqRe = /(?:require|require_once|include|include_once)\s*(?:\(\s*)?['"]([^'"]+\.php)['"]/g;
+  while ((m = phpReqRe.exec(content)) !== null) {
+    const spec = m[1];
+    tryRelative(spec.startsWith('.') ? spec : './' + spec);
+  }
+  if (/\.go$/i.test(normFrom)) {
+    const goDir = fromDirParts.join('/');
+    for (const kr of knownRelPathSet) {
+      if (kr !== normFrom && /\.go$/i.test(kr) && kr.split('/').slice(0, -1).join('/') === goDir) {
+        neighbors.add(kr);
+      }
+    }
+  }
+  return neighbors;
 }
 
 function estimateTokens(str) {
@@ -1861,7 +2078,7 @@ function extractPythonBlocks(lines, lineIdx, minDocStartLine = 1) {
   return { blocks: results, endIdx };
 }
 
-function extractTsClassMembers(lines, classStartIdx, classEndIdx, exported, maskFn, findBraceEndFn, findStmtEndFn) {
+function extractTsClassMembers(lines, classStartIdx, classEndIdx, exported, maskFn, findBraceEndFn, findStmtEndFn, className = '') {
   const members = [];
   const classSlice = lines.slice(classStartIdx, classEndIdx + 1).join('\n');
   const maskedClassLines = maskFn(classSlice).split('\n');
@@ -1879,7 +2096,8 @@ function extractTsClassMembers(lines, classStartIdx, classEndIdx, exported, mask
       // 1) Standard class method: 'async text(...) { ... }'
       const methodMatch = rawLine.match(/^\s{1,8}(?:(?:public|private|protected|async|static|override|abstract|get|set)\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(/);
       if (methodMatch && !['if', 'for', 'while', 'switch', 'catch', 'constructor'].includes(methodMatch[1])) {
-        const mName = methodMatch[1];
+        const rawMethodName = methodMatch[1];
+        const mName = className ? (className + '.' + rawMethodName) : rawMethodName;
         let braceRelLine = relIdx;
         while (braceRelLine < maskedClassLines.length && braceRelLine - relIdx < 8 && !maskedClassLines[braceRelLine].includes('{')) {
           braceRelLine++;
@@ -1917,7 +2135,8 @@ function extractTsClassMembers(lines, classStartIdx, classEndIdx, exported, mask
       // 2) Class field arrow function / function expression: 'text: TextRespond = (...) => { ... }'
       const fieldMatch = rawLine.match(/^\s{1,8}(?:(?:public|private|protected|readonly|static|override|abstract|declare|async)\s+)*([A-Za-z_$#][A-Za-z0-9_$]*)\s*[?!]?\s*(?::[^=]*)?(?:=|$)/);
       if (fieldMatch && !['if', 'for', 'while', 'switch', 'catch', 'return'].includes(fieldMatch[1])) {
-        const fName = fieldMatch[1].replace(/^#/, '');
+        const rawFieldName = fieldMatch[1].replace(/^#/, '');
+        const fName = className ? (className + '.' + rawFieldName) : rawFieldName;
         const lookSlice = maskedClassLines.slice(relIdx, Math.min(maskedClassLines.length, relIdx + 8)).join('\n');
         const eqIdx = lookSlice.indexOf('=');
         if (eqIdx !== -1) {
@@ -2525,12 +2744,18 @@ function assembleContextSliceXml(opts) {
     termDF[t] = Math.max(1, df);
   }
 
+  const wantsResourceFiles = doesQueryWantResourceFiles(rawQuery);
   const baseScored = preparedBlocks.map((b) => {
     const nameLower = b.name.toLowerCase();
     const shortLower = nameLower.includes('.') ? nameLower.split('.').pop() : nameLower;
+    const nameWords = splitIdentifierWords(b.name);
     const relLower = b.filePath.toLowerCase();
+    const fileBaseName = relLower.split('/').pop() || relLower;
+    const fileStem = fileBaseName.replace(/\.[^.]+$/, '');
+    const fileNameWords = splitIdentifierWords(fileStem);
     const docLower = String(b.docComment || '').toLowerCase();
-    const lowerBody = b.full.toLowerCase();
+    const isPlainOrDoc = PLAIN_TEXT_CONFIG_EXT_RE.test(b.filePath) || DOC_EXT_RE.test(b.filePath) || HTML_EXT_RE.test(b.filePath);
+    const channels = extractCodeAndStringChannels(b.full, isPlainOrDoc, b.filePath);
     let score = 0;
     let asciiMatchedTerms = 0;
     let cjkMatchedTerms = 0;
@@ -2543,16 +2768,38 @@ function assembleContextSliceXml(opts) {
       const isCjkTerm = containsCJK(t);
       let termScore = 0;
       let hit = false;
-      if (nameLower === t || shortLower === t) { termScore += 48; hit = true; }
-      else if (nameLower.includes(t)) { termScore += 24; hit = true; }
-      if (relLower.includes(t)) { termScore += 12; hit = true; }
-      if (docLower && docLower.includes(t)) { termScore += isCjkTerm ? (cjkMatchedTerms === 0 ? 12 : 4) : 10; hit = true; }
-      const bodyOcc = lowerBody.split(t).length - 1;
-      if (bodyOcc > 0) {
-        const bodyAdd = isCjkTerm && cjkMatchedTerms > 0 ? Math.min(5, 1.5 * Math.log1p(bodyOcc)) : Math.min(12, 3 * Math.log1p(bodyOcc));
+
+      if (b.kind !== 'module') {
+        if (nameLower === t || shortLower === t) { termScore += 64; hit = true; }
+        else if (nameWords.includes(t)) { termScore += 42; hit = true; }
+        else if (nameLower.includes(t)) { termScore += 26; hit = true; }
+      }
+
+      if (fileStem === t) { termScore += 40; hit = true; }
+      else if (fileNameWords.includes(t) || fileBaseName.includes(t)) { termScore += 26; hit = true; }
+      else if (relLower.includes(t)) { termScore += 8; hit = true; }
+
+      if ((docLower && docLower.includes(t)) || (channels.commentOnlyLower && channels.commentOnlyLower.includes(t))) {
+        termScore += isCjkTerm ? (cjkMatchedTerms === 0 ? 12 : 4) : 8;
+        hit = true;
+      }
+
+      const codeOcc = countOccurrences(channels.codeOnlyLower, t);
+      if (codeOcc > 0) {
+        const satTf = computeSaturatedTf(codeOcc);
+        const bodyAdd = isCjkTerm && cjkMatchedTerms > 0 ? Math.min(5, satTf * 1.1) : satTf * 2.5;
         termScore += bodyAdd;
         hit = true;
       }
+
+      if (channels.stringOnlyLower) {
+        const strOcc = countOccurrences(channels.stringOnlyLower, t);
+        if (strOcc > 0) {
+          termScore += computeSaturatedTf(strOcc) * 0.45;
+          hit = true;
+        }
+      }
+
       if (hit) {
         if (isCjkTerm) cjkMatchedTerms++;
         else asciiMatchedTerms++;
@@ -2575,20 +2822,29 @@ function assembleContextSliceXml(opts) {
     if (score > 0 && (b.kind === 'function' || b.kind === 'method')) score *= 1.18;
     else if (score > 0 && (b.kind === 'class' || b.kind === 'interface' || b.kind === 'type' || b.kind === 'struct')) score *= 1.08;
 
+    let effectiveRole = b.role;
+    if (wantsResourceFiles && effectiveRole === 'test' && /(^|\/)fixtures?\//i.test(b.filePath) && !/(\.|_)(test|spec)\.[^/]+$|(^|\/)(tests?|__tests__|specs?)\//i.test(b.filePath)) {
+      effectiveRole = 'source';
+    }
+
     if (score > 0) {
       if (intent === 'symbol') {
-        if (b.role === 'doc' && !roleIntents.wantsDocs && !b.isEffectiveDefiner) score *= 0.12;
-        else if (b.role === 'test' && !roleIntents.wantsTests && !b.isEffectiveDefiner) score *= 0.22;
-        else if (b.role === 'source') score *= 1.25;
+        if (effectiveRole === 'doc' && !roleIntents.wantsDocs && !b.isEffectiveDefiner) score *= 0.12;
+        else if (effectiveRole === 'test' && !roleIntents.wantsTests && !b.isEffectiveDefiner) score *= 0.22;
+        else if (effectiveRole === 'source') score *= 1.25;
       } else {
         // Natural language / prose queries keep doc ranking intact
-        if (b.role === 'test' && !roleIntents.wantsTests) score *= 0.35;
-        else if (b.role === 'doc') score *= 1.1;
-        else if (b.role === 'source') score *= 1.15;
+        if (effectiveRole === 'test' && !roleIntents.wantsTests) score *= 0.35;
+        else if (effectiveRole === 'doc') score *= 1.1;
+        else if (effectiveRole === 'source') score *= 1.15;
+      }
+
+      if (!wantsResourceFiles && isResourceOrCatalogFile(b.filePath)) {
+        score *= 0.4;
       }
     }
 
-    return { ...b, score, matchedTerms };
+    return { ...b, role: effectiveRole, score, matchedTerms };
   });
 
   const hasDefinerMatches = intent === 'symbol' && baseScored.some((b) => b.isEffectiveDefiner && b.score > 0);
@@ -3356,7 +3612,8 @@ const subPathTag = subPathArg && subPathArg.trim() ? ' subPath="' + escapeXmlAtt
 
 const IGNORE = new Set([
   'node_modules', '.git', 'dist', 'build', '.next', 'coverage',
-  'venv', '.venv', '__pycache__', 'vendor', 'target', '.build', '.swiftpm', 'DerivedData', 'Pods', 'bin', 'obj'
+  'venv', '.venv', '__pycache__', 'vendor', 'target', '.build', '.swiftpm', 'DerivedData', 'Pods', 'bin', 'obj',
+  'deps', 'third_party', 'cmake-build-debug', 'cmake-build-release'
 ]);
 const BINARY_EXT = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.icns', '.tif', '.tiff', '.svg',
@@ -3449,7 +3706,11 @@ const fileHeaders = new Map();
 const fileFooters = new Map();
 
 if (query.trim() || isSingleFile) {
-  for (const rec of textRecords) {
+  const knownRelPaths = new Set(textRecords.map((r) => r.relPath));
+  const recByRel = new Map(textRecords.map((r) => [r.relPath, r]));
+  const requestParsedCache = new Map();
+  const parseRec = (rec) => {
+    if (requestParsedCache.has(rec.relPath)) return;
     const skipHdrFtr = PLAIN_TEXT_CONFIG_EXT_RE.test(rec.relPath) || DOC_EXT_RE.test(rec.relPath) || HTML_EXT_RE.test(rec.relPath);
     if (!skipHdrFtr) {
       const hdr = extractFileHeader(rec.content);
@@ -3458,9 +3719,27 @@ if (query.trim() || isSingleFile) {
       if (ftr) fileFooters.set(rec.relPath, ftr);
     }
     const items = extractBlocks(rec.content, path.extname(rec.filePath), rec.relPath);
+    requestParsedCache.set(rec.relPath, items);
     for (const b of items) {
       allRawBlocks.push({ ...b, filePath: rec.relPath });
     }
+  };
+
+  if (query.trim() && !isSingleFile && textRecords.length > 1) {
+    const { candidates } = prefilterRecordsByQuery(textRecords, query);
+    for (const rec of candidates) parseRec(rec);
+    const neighborRels = new Set();
+    for (const rec of candidates) {
+      for (const nb of resolveDirectNeighborRelPaths(rec.relPath, rec.content, knownRelPaths)) {
+        if (!requestParsedCache.has(nb)) neighborRels.add(nb);
+      }
+    }
+    for (const nbRel of neighborRels) {
+      const nbRec = recByRel.get(nbRel);
+      if (nbRec) parseRec(nbRec);
+    }
+  } else {
+    for (const rec of textRecords) parseRec(rec);
   }
 }
 
@@ -3589,7 +3868,8 @@ const EXPAND_TOOL_DEF = {
 
 const IGNORE_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', '.next', 'coverage',
-  'venv', '.venv', '__pycache__', 'vendor', 'target', '.build', '.swiftpm', 'DerivedData', 'Pods', 'bin', 'obj'
+  'venv', '.venv', '__pycache__', 'vendor', 'target', '.build', '.swiftpm', 'DerivedData', 'Pods', 'bin', 'obj',
+  'deps', 'third_party', 'cmake-build-debug', 'cmake-build-release'
 ]);
 
 const BINARY_EXT_RE = /\\.(png|jpe?g|gif|webp|bmp|ico|icns|tiff?|svg|mp4|mov|avi|mkv|webm|wmv|flv|mp3|wav|ogg|flac|aac|m4a|wma|zip|rar|7z|tar|gz|bz2|xz|tgz|iso|dmg|exe|dll|so|dylib|bin|o|a|obj|lib|wasm|class|jar|war|pyc|pyo|ttf|otf|woff2?|eot|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|db|sqlite3?|mdb|psd|ai|sketch|fig|xd|blend|fbx|glb|gltf)$/i;
@@ -3783,6 +4063,23 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
           }
           p = p.parent;
         }
+      } else if ((langName === 'typescript' || langName === 'tsx' || langName === 'javascript') && nodeType === 'method_definition') {
+        let p = bodyCap.node.parent;
+        while (p) {
+          if (p.type === 'class_declaration' || p.type === 'class' || p.type === 'abstract_class_declaration') {
+            let clsNameNode = p.childForFieldName ? p.childForFieldName('name') : null;
+            if (!clsNameNode && p.namedChildren) {
+              clsNameNode = p.namedChildren.find((nc) => nc.type === 'type_identifier' || nc.type === 'identifier') || null;
+            }
+            const clsName = clsNameNode ? String(clsNameNode.text || '').trim() : '';
+            if (clsName) {
+              name = \`\${clsName}.\${rawName}\`;
+              kind = 'method';
+            }
+            break;
+          }
+          p = p.parent;
+        }
       }
 
       let decStartLine = rawStartLine;
@@ -3842,6 +4139,15 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
         const cur = stack.pop();
         if (!cur) continue;
         if (cur.type === 'class_body') {
+          let enclosingClassName = '';
+          const clsParent = cur.parent;
+          if (clsParent && (clsParent.type === 'class_declaration' || clsParent.type === 'class' || clsParent.type === 'abstract_class_declaration')) {
+            let clsNameNode = clsParent.childForFieldName ? clsParent.childForFieldName('name') : null;
+            if (!clsNameNode && clsParent.namedChildren) {
+              clsNameNode = clsParent.namedChildren.find((nc) => nc.type === 'type_identifier' || nc.type === 'identifier') || null;
+            }
+            enclosingClassName = clsNameNode ? String(clsNameNode.text || '').trim() : '';
+          }
           const children = cur.namedChildren || [];
           for (const fieldNode of children) {
             if (
@@ -3886,13 +4192,14 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
               );
             const rawFieldName = nameNode ? String(nameNode.text || '').trim().replace(/^#/, '') : '';
             if (!rawFieldName) continue;
+            const qualifiedFieldName = enclosingClassName ? \`\${enclosingClassName}.\${rawFieldName}\` : rawFieldName;
 
             const rawStartLine = fieldNode.startPosition.row + 1;
             const endLine = fieldNode.endPosition.row + 1;
             const leading = extractLeadingDoc(lines, rawStartLine);
             const startLine = leading.docStartLine;
             const docComment = leading.doc;
-            const key = rawFieldName + '@' + startLine + '-' + endLine;
+            const key = qualifiedFieldName + '@' + startLine + '-' + endLine;
             if (seen.has(key)) continue;
             seen.add(key);
 
@@ -3918,7 +4225,7 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
                 }
               }
             }
-            blocks.push({ name: rawFieldName, kind: 'method', startLine, endLine, full, skeleton, docComment, defStrength: 'parsed' });
+            blocks.push({ name: qualifiedFieldName, kind: 'method', startLine, endLine, full, skeleton, docComment, defStrength: 'parsed' });
           }
           continue;
         }
@@ -3978,7 +4285,7 @@ function collectFileOverview(root, scanRoot, excludeMatchers = []) {
   return fileEntries;
 }
 
-async function collectProjectBlocks(root, scanRoot, includeRawContent = false, excludeMatchers = []) {
+async function collectProjectBlocks(root, scanRoot, includeRawContent = false, excludeMatchers = [], queryOptions = {}) {
   const files = [];
   const walk = (d) => {
     if (!fs.existsSync(d)) return;
@@ -4011,6 +4318,8 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
   const fileEntries = [];
   const rawContentMap = includeRawContent ? new Map() : null;
   let excludedCount = 0;
+
+  const scannedRecords = [];
   for (const f of files) {
     const rel = path.relative(root, f).replace(/\\\\/g, '/');
     if (isExcludedByGlobs(rel, excludeMatchers)) {
@@ -4018,40 +4327,76 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
       continue;
     }
     let stat;
-    try {
-      stat = fs.statSync(f);
-    } catch {
-      continue;
-    }
+    try { stat = fs.statSync(f); } catch { continue; }
     const mtime = stat.mtimeMs;
     const cached = FILE_CACHE.get(f);
+    let rawText = null;
+    let fileLines = 0;
+    if (cached && cached.mtime === mtime) {
+      fileLines = cached.lineCount || 0;
+      try {
+        const rawBuf = fs.readFileSync(f);
+        if (isBinaryBuffer(rawBuf)) continue;
+        rawText = rawBuf.toString('utf8');
+      } catch { continue; }
+    } else {
+      try {
+        const rawBuf = fs.readFileSync(f);
+        if (isBinaryBuffer(rawBuf)) continue;
+        rawText = rawBuf.toString('utf8');
+        fileLines = rawText.replace(/\\r\\n/g, '\\n').split('\\n').length;
+      } catch { continue; }
+    }
+    lineCountMap.set(rel, fileLines);
+    fileEntries.push({ relPath: rel, lineCount: fileLines });
+    if (rawContentMap && rawText !== null) rawContentMap.set(rel, rawText);
+    scannedRecords.push({ filePath: f, relPath: rel, mtime, content: rawText, fileLines, cached });
+  }
+
+  const rawQuery = String(queryOptions?.query || '').trim();
+  const isSingleFile = Boolean(queryOptions?.isSingleFile);
+  let targetRecords = scannedRecords;
+  const knownRelSet = new Set(scannedRecords.map((r) => r.relPath));
+  const recByRel = new Map(scannedRecords.map((r) => [r.relPath, r]));
+  const requestParsedRels = new Set();
+
+  if (rawQuery && !isSingleFile && scannedRecords.length > 1) {
+    const { candidates } = prefilterRecordsByQuery(scannedRecords, rawQuery);
+    const neighborRecords = [];
+    const candRelSet = new Set(candidates.map((c) => c.relPath));
+    for (const c of candidates) {
+      for (const nbRel of resolveDirectNeighborRelPaths(c.relPath, c.content, knownRelSet)) {
+        if (!candRelSet.has(nbRel)) {
+          candRelSet.add(nbRel);
+          const nbRec = recByRel.get(nbRel);
+          if (nbRec) neighborRecords.push(nbRec);
+        }
+      }
+    }
+    targetRecords = [...candidates, ...neighborRecords];
+  }
+
+  for (const rec of targetRecords) {
+    if (requestParsedRels.has(rec.relPath)) continue;
+    requestParsedRels.add(rec.relPath);
+    const f = rec.filePath;
+    const rel = rec.relPath;
+    const mtime = rec.mtime;
+    const cached = rec.cached;
+    const isHtmlExt = HTML_EXT_RE.test(rel);
+    const skipHdrFtr = PLAIN_TEXT_CONFIG_EXT_RE.test(rel) || DOC_EXT_RE.test(rel) || isHtmlExt;
 
     let items;
     let parserMode = 'regex';
     let fileHeader = null;
     let fileFooter = null;
-    let fileLines = 0;
-    const isHtmlExt = HTML_EXT_RE.test(rel);
-    const skipHdrFtr = PLAIN_TEXT_CONFIG_EXT_RE.test(rel) || DOC_EXT_RE.test(rel) || isHtmlExt;
-    let rawText = null;
     if (cached && cached.mtime === mtime) {
       items = cached.items;
       parserMode = cached.parserMode || 'regex';
       fileHeader = skipHdrFtr ? null : (cached.header ?? null);
       fileFooter = skipHdrFtr ? null : (cached.footer ?? null);
-      fileLines = cached.lineCount || 0;
-      if (rawContentMap) {
-        try {
-          const rawBuf = fs.readFileSync(f);
-          if (!isBinaryBuffer(rawBuf)) rawText = rawBuf.toString('utf8');
-        } catch {}
-      }
     } else {
-      const rawBuf = fs.readFileSync(f);
-      if (isBinaryBuffer(rawBuf)) continue;
-      const raw = rawBuf.toString('utf8');
-      rawText = raw;
-      fileLines = raw.replace(/\\r\\n/g, '\\n').split('\\n').length;
+      const raw = rec.content;
       fileHeader = skipHdrFtr ? null : extractFileHeader(raw);
       fileFooter = skipHdrFtr ? null : extractFileFooter(raw);
       const ext = path.extname(f);
@@ -4070,13 +4415,10 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
               ? 'html-script-slicer'
               : 'state-machine-regex';
       }
-      FILE_CACHE.set(f, { mtime, parserMode, items, header: fileHeader, footer: fileFooter, lineCount: fileLines });
+      FILE_CACHE.set(f, { mtime, parserMode, items, header: fileHeader, footer: fileFooter, lineCount: rec.fileLines });
     }
-    if (rawContentMap && rawText !== null) rawContentMap.set(rel, rawText);
     if (fileHeader) headerMap.set(rel, fileHeader);
     if (fileFooter) footerMap.set(rel, fileFooter);
-    lineCountMap.set(rel, fileLines);
-    fileEntries.push({ relPath: rel, lineCount: fileLines });
 
     for (const b of items) {
       allBlocks.push({
@@ -4146,7 +4488,10 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
     const excludedAttr = formatExcludedAttr(excludeList);
     const wantedRaw = (symbols || []).map((s) => String(s || '').trim()).filter(Boolean);
     const wantedLower = wantedRaw.map((s) => s.toLowerCase());
-    const { blocks, headerMap, footerMap, lineCountMap } = await collectProjectBlocks(root, scanRoot, false, excludeMatchers);
+    const { blocks, headerMap, footerMap, lineCountMap } = await collectProjectBlocks(root, scanRoot, false, excludeMatchers, {
+      query: wantedRaw.join(' '),
+      isSingleFile: false
+    });
 
     const tier1Matches = [];
     const tier2Matches = [];
@@ -4162,21 +4507,42 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
       const strength = b.defStrength === 'fenced' ? 'fenced' : 'parsed';
 
       if (isDef) {
-        const exactTokens = wantedLower.filter((w) => bNamesLower.includes(w));
-        const exactCaseHit = wantedRaw.some((w) => bNames.includes(w));
+        const bNameRaw = String(b.name || '').trim();
+        const matchesWanted = (w, candidates, fullCand) => {
+          if (candidates.includes(w)) return true;
+          if (!w.includes('.') && candidates.some((bn) => bn.endsWith('.' + w) || bn.endsWith('::' + w))) return true;
+          if (w.includes('.')) {
+            const dotIdx = w.lastIndexOf('.');
+            const wPrefix = w.slice(0, dotIdx);
+            const wLeaf = w.slice(dotIdx + 1);
+            if (wLeaf && candidates.includes(wLeaf) && (!fullCand.includes('.') || fullCand.startsWith(wPrefix + '.'))) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const exactTokens = wantedLower.filter((w) => matchesWanted(w, bNamesLower, bNameLower));
+        const exactCaseHit = wantedRaw.some((w) => matchesWanted(w, bNames, bNameRaw));
         if (exactTokens.length > 0) {
-          tier1Matches.push({ b, exactCase: exactCaseHit, rolePri, strength, matchedTokens: exactTokens });
+          const fullDottedHit = wantedLower.some((w) => bNamesLower.includes(w));
+          tier1Matches.push({ b, exactCase: exactCaseHit, fullDottedHit, rolePri, strength, matchedTokens: exactTokens });
           continue;
         }
-        const subTokens = wantedLower.filter((w) => bNamesLower.some((bn) => bn.includes(w)));
+        const subTokens = wantedLower.filter((w) => {
+          const wLeaf = w.includes('.') ? w.split('.').pop() : w;
+          const wPrefix = w.includes('.') ? w.slice(0, w.lastIndexOf('.')) : '';
+          return bNamesLower.some(
+            (bn) => bn.includes(w) || (wLeaf && bn.includes(wLeaf) && (!bNameLower.includes('.') || bNameLower.startsWith(wPrefix + '.'))),
+          );
+        });
         if (subTokens.length > 0) {
-          tier2Matches.push({ b, exactCase: false, rolePri, strength, matchedTokens: subTokens });
+          tier2Matches.push({ b, exactCase: false, fullDottedHit: false, rolePri, strength, matchedTokens: subTokens });
           continue;
         }
       }
       const fallbackTokens = wantedLower.filter((w) => bNameLower.includes(w) || bRelLower.includes(w));
       if (fallbackTokens.length > 0) {
-        tier3Matches.push({ b, exactCase: false, rolePri, strength: 'fenced', matchedTokens: fallbackTokens });
+        tier3Matches.push({ b, exactCase: false, fullDottedHit: false, rolePri, strength: 'fenced', matchedTokens: fallbackTokens });
       }
     }
 
@@ -4207,6 +4573,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
 
     activePool.sort((a, b) =>
       (a.strength === b.strength ? 0 : a.strength === 'parsed' ? -1 : 1) ||
+      (a.fullDottedHit === b.fullDottedHit ? 0 : a.fullDottedHit ? -1 : 1) ||
       (a.exactCase === b.exactCase ? 0 : a.exactCase ? -1 : 1) ||
       a.rolePri - b.rolePri ||
       a.b.startLine - b.b.startLine
@@ -4357,7 +4724,10 @@ async function sliceProject(query, projectPath, budget = DEFAULT_MCP_BUDGET, aut
     }
 
     const terms = expandQueryTerms(rawQuery);
-    const { blocks, headerMap, footerMap, lineCountMap, fileEntries, rawContentMap, excludedCount } = await collectProjectBlocks(root, scanRoot, isSingleFile, excludeMatchers);
+    const { blocks, headerMap, footerMap, lineCountMap, fileEntries, rawContentMap, excludedCount } = await collectProjectBlocks(root, scanRoot, isSingleFile, excludeMatchers, {
+      query: rawQuery,
+      isSingleFile
+    });
     if (isSingleFile && fileEntries.length === 0) {
       return excludedCount > 0
         ? \`Error: Target file excluded by exclude rules: \${scanRoot}\`

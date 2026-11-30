@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, HelpCircle, Sparkles, X } from 'lucide-react';
-import { parseWorkspaceFiles } from './engine/astParser';
+import { CachedParsedFile, parseWorkspaceFiles } from './engine/astParser';
 import { assembleDynamicContext } from './engine/contextAssembler';
 import {
   DirectoryHandleLike,
@@ -88,6 +88,11 @@ function AppContent() {
   const [cleanupStatus, setCleanupStatus] = useState<'idle' | 'cleaning' | 'done'>('idle');
   const dirHandleRef = useRef<DirectoryHandleLike | null>(null);
   const cleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const parsedFileCacheRef = useRef<Map<string, CachedParsedFile>>(new Map());
+  const cacheEpochRef = useRef<{ files: Array<{ path: string; content: string }>; rev: number }>({
+    files: customFiles,
+    rev: workspaceRevision,
+  });
 
   const [query, setQuery] = useState<string>('');
   const [budgetTokens, setBudgetTokens] = useState<number>(
@@ -186,9 +191,19 @@ function AppContent() {
   };
 
   const workspace = useMemo(() => {
-    void workspaceRevision;
-    return parseWorkspaceFiles(customFiles);
-  }, [customFiles, workspaceRevision]);
+    if (
+      cacheEpochRef.current.files !== customFiles ||
+      cacheEpochRef.current.rev !== workspaceRevision
+    ) {
+      parsedFileCacheRef.current.clear();
+      cacheEpochRef.current = { files: customFiles, rev: workspaceRevision };
+    }
+    const trimmed = query.trim();
+    return parseWorkspaceFiles(customFiles, {
+      ...(trimmed ? { query: trimmed, singleFileOutline: customFiles.length === 1 } : {}),
+      parsedFileCache: parsedFileCacheRef.current,
+    });
+  }, [customFiles, workspaceRevision, query]);
 
   const contextKey = useMemo(
     () =>

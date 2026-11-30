@@ -40,7 +40,7 @@ function isLikelyBinaryText(sample: string): boolean {
 }
 
 export const IGNORED_IMPORT_DIRS =
-  /(^|\/)(node_modules|\.git|dist|build|\.next|coverage|venv|\.venv|__pycache__|site-packages|\.pytest_cache|\.mypy_cache|target|vendor|\.build|\.swiftpm|DerivedData|Pods|bin|obj)(\/|$)/i;
+  /(^|\/)(node_modules|\.git|dist|build|\.next|coverage|venv|\.venv|__pycache__|site-packages|\.pytest_cache|\.mypy_cache|target|vendor|deps|third_party|cmake-build-debug|cmake-build-release|\.build|\.swiftpm|DerivedData|Pods|bin|obj)(\/|$)/i;
 
 const IGNORED_DIR_NAME = new Set([
   'node_modules',
@@ -57,6 +57,10 @@ const IGNORED_DIR_NAME = new Set([
   '.mypy_cache',
   'target',
   'vendor',
+  'deps',
+  'third_party',
+  'cmake-build-debug',
+  'cmake-build-release',
   '.build',
   '.swiftpm',
   'DerivedData',

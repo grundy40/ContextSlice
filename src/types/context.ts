@@ -86,6 +86,12 @@ export interface ParsedWorkspace {
   fileImports: Record<string, FileImport[]>;
   totalRawTokens: number;
   totalLines: number;
+  prefilterMeta?: {
+    totalFiles: number;
+    prefilteredFiles: number;
+    lazyParsedFiles: number;
+    fallbackToAll: boolean;
+  };
 }
 
 export interface ComplexityCluster {

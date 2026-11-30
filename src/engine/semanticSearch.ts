@@ -1,6 +1,15 @@
 import { getMessages, Locale } from '../i18n';
 import { AstSymbolNode, ComputedNodePlan, DependencyEdge } from '../types/context';
-import { UNSEGMENTED_SCRIPT_RE } from './cjkTokenizer';
+import {
+  computeSaturatedTf,
+  countOccurrences,
+  doesQueryWantResourceFiles,
+  extractCodeAndStringChannels,
+  extractNormalizedQueryTokens,
+  isResourceOrCatalogFile,
+  splitIdentifierWords,
+  SYNTAX_NOISE_WORDS,
+} from './scoringUtils';
 
 export interface SemanticMatchInfo {
   nodeId: string;
@@ -15,27 +24,6 @@ const MULTILINGUAL_GLUE_PATTERN =
 
 const UNSEGMENTED_SCRIPT_CHUNK_RE =
   /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]{2,}|[\u3040-\u309f]{2,}|[\u30a0-\u30ff\uff66-\uff9f]{2,}|[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]{2,}|[\u0e00-\u0e7f]{2,}/gu;
-
-const ENGLISH_CONVERSATIONAL_STOPWORDS = new Set([
-  'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'am',
-  'to', 'of', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'as', 'into', 'about',
-  'how', 'why', 'what', 'when', 'where', 'who', 'which', 'whom', 'whose',
-  'can', 'could', 'would', 'should', 'will', 'shall', 'may', 'might', 'must',
-  'do', 'does', 'did', 'done', 'doing', 'have', 'has', 'had', 'having',
-  'please', 'pls', 'help', 'me', 'my', 'we', 'our', 'you', 'your', 'they', 'their',
-  'it', 'its', 'this', 'that', 'these', 'those', 'there', 'here',
-  'and', 'or', 'but', 'so', 'than', 'too', 'very', 'just', 'only', 'also',
-  'fix', 'modify', 'want', 'need', 'tell',
-]);
-
-function splitIdentifierWords(ident: string): string[] {
-  return ident
-    .replace(/([0-9\p{Ll}])(\p{Lu})/gu, '$1 $2')
-    .replace(/[_\-./:]+/gu, ' ')
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((w) => w.length >= 2 && !ENGLISH_CONVERSATIONAL_STOPWORDS.has(w));
-}
 
 /**
  * Computes subsequence / character-overlap similarity in [0, 1] for fuzzy typo matching.
@@ -79,40 +67,19 @@ function extractQueryIntent(rawQuery: string): {
   asciiTerms: string[];
   cjkPhrases: string[];
   expandedTerms: string[];
+  wantsResourceFiles: boolean;
 } {
   const rawLower = rawQuery.trim().toLowerCase();
   if (!rawLower) {
-    return { rawLower: '', asciiTerms: [], cjkPhrases: [], expandedTerms: [] };
+    return { rawLower: '', asciiTerms: [], cjkPhrases: [], expandedTerms: [], wantsResourceFiles: false };
   }
 
-  // 1. Universal space-delimited words (Latin with diacritics, Cyrillic, Greek, Indonesian, Vietnamese, etc.)
-  // Uses \p{L}\p{M}\p{N}_ with /gu to prevent non-ASCII global words from being truncated or chopped into 2-grams.
-  const rawWordMatches = rawLower.match(/[\p{L}\p{M}\p{N}_]+(?:[.-][\p{L}\p{M}\p{N}_]+)*/gu) ?? [];
-  const wordSet = new Set<string>();
-  for (const part of rawWordMatches) {
-    if (UNSEGMENTED_SCRIPT_RE.test(part)) continue;
-    if (part.length >= 2 && !ENGLISH_CONVERSATIONAL_STOPWORDS.has(part)) {
-      wordSet.add(part);
-      if (/^v\d/.test(part) && part.length >= 3) {
-        wordSet.add(part.slice(1));
-      }
-    }
-    for (const w of splitIdentifierWords(part)) {
-      if (!UNSEGMENTED_SCRIPT_RE.test(w)) {
-        wordSet.add(w);
-      }
-    }
-  }
-  const SYNTAX_KEYWORDS = new Set([
-    'class', 'def', 'function', 'func', 'fn', 'struct', 'interface', 'type', 'enum',
-    'const', 'let', 'var', 'async', 'await', 'import', 'export', 'return',
-  ]);
-  const allWords = Array.from(wordSet);
-  const nonSyntaxWords = allWords.filter((t) => !SYNTAX_KEYWORDS.has(t));
-  const asciiTerms = nonSyntaxWords.length > 0 ? nonSyntaxWords : allWords;
+  const normalized = extractNormalizedQueryTokens(rawQuery);
+  const nonSyntaxWords = normalized.filter((t) => !SYNTAX_NOISE_WORDS.has(t));
+  const asciiTerms = (nonSyntaxWords.length > 0 ? nonSyntaxWords : normalized).filter(
+    (t) => !/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u0e00-\u0e7f]/.test(t),
+  );
 
-  // 2. Unsegmented writing systems (CJK Han, Japanese Kana, Korean Hangul, Thai):
-  // Clean conversational glue, extract unsegmented script chunks >= 2, and produce sliding 2-grams.
   const strippedMultilingual = rawLower.replace(MULTILINGUAL_GLUE_PATTERN, ' ');
   const cjkPhrases = Array.from(
     new Set(
@@ -132,6 +99,7 @@ function extractQueryIntent(rawQuery: string): {
     asciiTerms,
     cjkPhrases,
     expandedTerms: [],
+    wantsResourceFiles: doesQueryWantResourceFiles(rawQuery),
   };
 }
 
@@ -140,12 +108,23 @@ function scoreSingleNode(
   intent: ReturnType<typeof extractQueryIntent>,
   eng: ReturnType<typeof getMessages>['engine'],
 ): SemanticMatchInfo | null {
-  const { rawLower, asciiTerms, cjkPhrases, expandedTerms } = intent;
+  const { rawLower, asciiTerms, cjkPhrases, expandedTerms, wantsResourceFiles } = intent;
   const nameLower = node.name.toLowerCase();
   const qualifiedLower = node.qualifiedName.toLowerCase();
   const pathLower = node.filePath.toLowerCase();
+  const fileBaseName = pathLower.split('/').pop() ?? pathLower;
+  const fileStem = fileBaseName.replace(/\.[^.]+$/, '');
+  const fileNameWords = splitIdentifierWords(fileStem);
   const docLower = node.docComment.toLowerCase();
-  const commentLower = extractCommentsFromCode(node.fullCode);
+  const isPlainOrDoc = /\.(json|jsonc|json5|yaml|yml|toml|ini|cfg|conf|xml|properties|txt|md|mdx|markdown|rst|adoc|asciidoc|html?|xhtml)$/i.test(
+    pathLower,
+  );
+  const { codeOnlyLower, stringOnlyLower, commentOnlyLower } = extractCodeAndStringChannels(
+    node.fullCode,
+    isPlainOrDoc,
+    node.filePath,
+  );
+  const combinedCommentLower = commentOnlyLower || extractCommentsFromCode(node.fullCode);
   const bodyLower = node.fullCode.toLowerCase();
   const nameWords = splitIdentifierWords(node.name);
 
@@ -155,14 +134,18 @@ function scoreSingleNode(
   let matchedTerm: string | undefined;
 
   // 1. Direct name / qualifiedName / filePath match
-  if (nameLower === rawLower) {
-    score += 100;
+  if (node.kind !== 'module' && nameLower === rawLower) {
+    score += 120;
     kind = 'name';
     reasonLabel = eng.semanticExactName;
-  } else if (nameLower.includes(rawLower) || qualifiedLower.includes(rawLower)) {
-    score += 75;
+  } else if (node.kind !== 'module' && (nameLower.includes(rawLower) || qualifiedLower.includes(rawLower))) {
+    score += 85;
     kind = 'name';
     reasonLabel = eng.semanticDirectName;
+  } else if (fileStem === rawLower || fileNameWords.includes(rawLower)) {
+    score += 72;
+    kind = 'name';
+    reasonLabel = eng.semanticPathMatch;
   } else if (pathLower.includes(rawLower)) {
     score += 48;
     kind = 'name';
@@ -199,7 +182,7 @@ function scoreSingleNode(
         reasonLabel = eng.semanticDocPhrase(phrase);
         matchedTerm = phrase;
       }
-    } else if (docLower.includes(phrase) || commentLower.includes(phrase)) {
+    } else if (docLower.includes(phrase) || combinedCommentLower.includes(phrase)) {
       const add = cjkDocHits === 0 ? 46 : 14;
       if (cjkScore < 95) {
         const delta = Math.min(add, 95 - cjkScore);
@@ -228,21 +211,31 @@ function scoreSingleNode(
     }
   }
 
-  // 4. Expanded behavioral / bilingual AST identifier & body match
+  // 4. Expanded behavioral / AST identifier & body match (with TF saturation + string literal demotion)
   const searchTerms = Array.from(new Set([...asciiTerms, ...expandedTerms]));
   let behaviorHits = 0;
   for (const term of searchTerms) {
-    const inName = nameLower.includes(term) || nameWords.includes(term);
+    const inName = node.kind !== 'module' && (nameLower.includes(term) || nameWords.includes(term));
+    const inFile = fileNameWords.includes(term) || fileBaseName.includes(term);
     const inVars = node.referencedIdentifiers.some((id) => id.toLowerCase().includes(term));
-    const inComments = docLower.includes(term) || commentLower.includes(term);
-    const inBody = bodyLower.includes(term);
+    const inComments = docLower.includes(term) || combinedCommentLower.includes(term);
+    const codeOcc = countOccurrences(codeOnlyLower, term);
+    const strOcc = countOccurrences(stringOnlyLower, term);
 
     if (inName) {
-      score += asciiTerms.includes(term) ? 42 : 34;
+      score += asciiTerms.includes(term) ? 56 : 40;
       behaviorHits += 1;
       if (!reasonLabel) {
         kind = 'behavior';
         reasonLabel = eng.semanticBehaviorName(term);
+        matchedTerm = term;
+      }
+    } else if (inFile) {
+      score += 38;
+      behaviorHits += 1;
+      if (!reasonLabel) {
+        kind = 'name';
+        reasonLabel = eng.semanticPathMatch;
         matchedTerm = term;
       }
     } else if (inVars) {
@@ -254,15 +247,23 @@ function scoreSingleNode(
         matchedTerm = term;
       }
     } else if (inComments) {
-      score += 24;
+      score += 20;
       behaviorHits += 1;
       if (!reasonLabel) {
         kind = 'behavior';
         reasonLabel = eng.semanticBehaviorDoc(term);
         matchedTerm = term;
       }
-    } else if (inBody) {
-      score += 14;
+    } else if (codeOcc > 0) {
+      score += Math.round(computeSaturatedTf(codeOcc) * 4);
+      behaviorHits += 1;
+      if (!reasonLabel) {
+        kind = 'behavior';
+        reasonLabel = eng.semanticBehaviorBody(term);
+        matchedTerm = term;
+      }
+    } else if (strOcc > 0) {
+      score += Math.max(1, Math.round(computeSaturatedTf(strOcc) * 0.8));
       behaviorHits += 1;
       if (!reasonLabel) {
         kind = 'behavior';
@@ -303,9 +304,10 @@ function scoreSingleNode(
     /(^|\/)(docs?|documentation|wiki|guides?)\//.test(pathLower) ||
     /(^|\/)(readme|changelog|history|contributing|changes|releases|migration|upgrading|authors|notice|license)([^/]*)$/.test(pathLower);
   const isTestFile =
-    /(^|\/)(tests?|__tests__|spec|specs|testing|fixtures?|benchmarks?|examples?|samples?)\//.test(pathLower) ||
-    /(\.|_)(test|spec)\.[^/]+$/.test(pathLower) ||
-    /(^|\/)test_[^/]+\.[^/]+$/.test(pathLower);
+    (/(^|\/)(tests?|__tests__|spec|specs|testing|benchmarks?|examples?|samples?)\//.test(pathLower) ||
+      (!wantsResourceFiles && /(^|\/)fixtures?\//.test(pathLower)) ||
+      /(\.|_)(test|spec)\.[^/]+$/.test(pathLower) ||
+      /(^|\/)test_[^/]+\.[^/]+$/.test(pathLower));
   const wantsDocs = /\b(readme|changelog|docs|documentation|markdown)\b|\.md\b|文件|說明|说明|文档|ドキュメント|文書|문서/.test(rawLower);
   const wantsTests = /\b(tests?|specs?|pytest|unittest|jest|vitest)\b|測試|测试|テスト|테스트/.test(rawLower);
 
@@ -315,6 +317,10 @@ function scoreSingleNode(
     score = Math.round(score * 0.22);
   } else {
     score = Math.round(score * 1.15);
+  }
+
+  if (!wantsResourceFiles && isResourceOrCatalogFile(node.filePath)) {
+    score = Math.round(score * 0.4);
   }
 
   if (score <= 0) return null;
