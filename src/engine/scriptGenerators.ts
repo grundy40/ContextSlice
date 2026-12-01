@@ -4630,7 +4630,7 @@ export function generateZeroMcpDesktopConfig(config: Partial<GeneratorConfig> = 
   const toolDir = normalizeToolDir(config.toolDir);
   const cliPath = `${toolDir}/ctxslice.mjs`;
   const microRule = `# Global Rule (AGENTS.md / CLAUDE.md):
-When inspecting, debugging, or modifying code in ANY project, ALWAYS run \`node ${cliPath} "<keywords>"\` via bash/terminal in the current working directory first BEFORE reading raw files.
+For code exploration (Read / Explore), ContextSlice is recommended for efficient structural slicing with reduced token usage.
 - **Mandatory Multilingual Expansion**: ContextSlice uses Universal Unicode script segmentation without hardcoded translation dictionaries. When querying from any non-English prompt (Chinese, Japanese, Korean, Russian, Spanish, French, German, Vietnamese, etc.), AI callers MUST automatically expand the query by combining the user's native keywords (for localized comments/docstrings) with inferred English code identifiers and technical terms (e.g. \`"用戶認證 auth login verifyToken"\`, \`"データベース schema migration"\`, or \`"авторизация auth token"\`).`;
 
   const piSkill = `---

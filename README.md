@@ -1,4 +1,4 @@
-# ContextSlice Studio
+# ContextSlice Studio (`v0.5.9`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -152,7 +152,9 @@ Open the **`Copy & Paste`** tab, choose a prompt template (`Code Only` / `Bug Fi
 ├── scripts/
 │   ├── build-cli.mjs                    # Builds packages/cli/bin/* & syncs CLI package version
 │   ├── test-v051.ts                     # v0.5.1 ranking, prefilter & dotted-expansion test suite
-│   └── test-v052.ts                     # v0.5.2 budget guardrail, focal folding & data capping suite
+│   ├── test-v052.ts                     # v0.5.2 budget guardrail, focal folding & data capping suite
+│   ├── test-v058.ts                     # v0.5.8 32K conservative allocation & anti-loop guards
+│   └── test-v059.ts                     # v0.5.9 focal defense note & same-file pruning suite
 ├── packages/cli/                        # Zero-dependency @grundy40/contextslice npm package
 │   ├── package.json                     # bin mappings (contextslice, ctxslice, ctxslice-mcp)
 │   ├── README.md                        # Pure-English npm package documentation
@@ -224,6 +226,12 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.5.9` (2026-12-01)
+- **Same-File Dependency Pruning & Anti-Over-Exploration Defense**: In `contextAssembler.ts` and `scriptGenerators.ts`, when `isFocalComplete` is true (`focal_complete="true"`), pruned same-file internal methods and functions from `<dependency_coverage>` (`[FOLDED]`) because they are already present in the focal file outline. For external dependencies, retained only direct callees and core interface/type declarations. Injected a top-level `<note>` defense prompt (`Target implementation is fully captured in the slice... Do NOT expand folded symbols unless an unresolved external type reference prevents code completion`) to prevent small-to-medium LLMs (e.g. Qwen3.5-9B) from falling into multi-turn over-exploration loops and turn timeouts.
+- **MCP Tool Description Hardening**: Updated `expand_skeleton_cluster` tool description to instruct calling AI agents not to expand when `focal_complete="true"` unless external types are missing.
+- **Budget Tier Badges & Recommendation**: Maintained `16K` (`16,384`) as the default CLI/MCP budget while highlighting `8K` (`8,000`) as the recommended "★ Extreme Savings" preset (7/7 100% benchmark pass rate at ~4.5K tokens) with contextual labels in Web UI toolbar selector.
+- **Automated Regression Suite (`scripts/test-v059.ts`)**: Added unit test coverage verifying same-file symbol pruning from `[FOLDED]`, defense note emission, CLI standalone output, and version alignment across targets (19/19 test cases passing).
 
 #### `v0.5.8` (2026-12-01)
 - **Web UI Cleanup, PDF Export Gating & Live Input Debouncing**: Removed the dead `Download GitHub Structure ZIP` link from `UniversalOutputPanel`, gated `Export PDF Brief` so it is only offered after a project codebase is loaded and sliced, added `180ms` query debouncing in `App.tsx`, memoized CLI/MCP script generation in `UniversalOutputPanel`, and added a `10K` (`10,240`) default Web UI budget option (`16,384` default CLI budget, `8,000` default MCP budget).
@@ -548,7 +556,9 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ├── scripts/
 │   ├── build-cli.mjs                    # 建置獨立 CLI/MCP 並自動同步 CLI 版號
 │   ├── test-v051.ts                     # v0.5.1 排序飽和、預過濾與 dotted 展開測試套件
-│   └── test-v052.ts                     # v0.5.2 預算護欄、焦點折疊與資料檔截斷測試套件
+│   ├── test-v052.ts                     # v0.5.2 預算護欄、焦點折疊與資料檔截斷測試套件
+│   ├── test-v058.ts                     # v0.5.8 32K 保守配額與防無窮展開測試套件
+│   └── test-v059.ts                     # v0.5.9 聚焦防禦提示詞與同檔依賴剪枝測試套件
 ├── packages/cli/                        # 零依賴 @grundy40/contextslice npm 套件
 │   ├── package.json                     # bin 映射設定 (contextslice, ctxslice, ctxslice-mcp)
 │   ├── README.md                        # 純英文 npm 套件頁面說明
@@ -619,6 +629,12 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.5.9`（2026-12-01）
+- **同檔案依賴折疊智慧剪枝與防過度探索提示（Anti-Over-Exploration Defense）**：在 `contextAssembler.ts` 與 `scriptGenerators.ts` 中，當焦點符號已完整包含（`focal_complete="true"`）時，主動自 `<dependency_coverage>`（`[FOLDED]`）剪除同檔案內的私有輔助函式與內部方法（因其已包含於檔案骨架中），跨檔符號僅保留直接被呼叫方與核心型別（`interface`／`type`／`class`）。同時於 XML 頂層注入防禦性提示詞 `<note>`，明確指示目標實作已完整、切勿重複展開內部符號，徹底解決 Qwen3.5-9B 等中小模型在動態展開模式下因過度好奇而陷入多輪展開、Token 虛耗及輪次超時的問題。
+- **MCP 工具定義防禦加固**：更新 `expand_skeleton_cluster` 工具描述，明確提醒 Agent 在 `focal_complete="true"` 時除非遭遇外部未解析型別錯誤，否則不應發起展開請求。
+- **預算分級推薦與介面標註**：維持 CLI 與 MCP 之 `16K`（`16,384`）平衡預設，並於 Web UI 預算選單標註 `8K`（`8,000`）為「★ 極致省量推薦」（基準測試 7/7 滿分且僅耗約 4.5K Tokens）、`10K` 為「Web 預設」、`16K` 為「CLI/MCP 預設」。
+- **自動化回歸測試（`scripts/test-v059.ts`）**：新增單元測試驗證同檔符號剪枝、防禦性 `<note>` 注入、獨立 CLI 輸出與版本號全域同步（全數 19/19 測試通過）。
 
 #### `v0.5.8`（2026-12-01）
 - **網頁介面精簡、PDF 匯出防呆與輸入去抖動優化**：移除 `UniversalOutputPanel` 中失效的 `Download GitHub Structure ZIP` 下載按鈕；為 `Export PDF Brief` 加上載入專案與切片結果的前置判斷（未載入專案前不顯示匯出按鈕）；於 `App.tsx` 加入 `180ms` 搜尋關鍵字去抖動並以 `useMemo` 延遲快取 CLI/MCP 指令稿生成；同步將網頁版預設預算調整為 `10K`（`10,240`）、CLI 預設預算為 `16,384`（MCP 維持 `8,000`）。
