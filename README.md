@@ -376,18 +376,6 @@ To remain zero-dependency, zero-config, and fast on local developer machines, Co
 - **Static Call-Graph Boundaries**: Dependency tracing relies on static Tree-sitter AST parsing (and state-machine fallback). In codebases built heavily around dependency injection (DI), dynamic reflection, event buses, or cross-service RPC, static call tracing stops at interface or dispatch boundaries. Pair ContextSlice with native `ripgrep` or an LSP tool when you need runtime/cross-interface reference lookups.
 - **No Persistent On-Disk Index (On-the-fly Parsing)**: Files are scanned and parsed dynamically on demand (backed only by an in-memory `mtime` cache inside long-lived MCP sessions). On repositories exceeding ~100 KLOC or 5,000+ files, cold-start scans incur noticeable I/O and CPU latency—for monorepos at that scale, use Sourcegraph SCIP or an IDE's built-in pre-indexed symbol engine instead.
 
-#### Reference Cross-Repo Benchmark (`32K` CLI / Core Engine)
-Evaluated on cross-file call-graph tracing and code-patching tasks across three open-source repositories (**Hono** in TypeScript, **HTTPX** in Python, and **Gin** in Go):
-
-| Context Mode | Avg. Input Tokens | Token Reduction | Hono (TS) | HTTPX (Py) | Gin (Go) | Overall Pass Rate |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Full Core Directory (Baseline)** | ~215,000 | — | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** |
-| **ContextSlice `32K` (CLI / Web Default)** | **32,768** | **-85.1%** | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** 🏆 |
-| **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
-| **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
-
-> **Note**: In `v0.5.2` (continuing `v0.4.8+` MCP defaults), `ctxslice-mcp` defaults to `8,000` tokens + `38,000` max inline chars with strict `used <= budget` enforcement and automatic `[Budget Notice]` self-correction hints when focal implementations require a larger budget.
-
 ---
 
 ### 10. License & Links
@@ -778,17 +766,6 @@ ContextSlice（`v0.5.2`）專為「全量塞檔會爆預算，但又不需要架
 - **靜態呼叫圖邊界**：依賴靜態 Tree-sitter AST 解析（與離線狀態機降級）；若專案重度使用依賴注入（DI）、動態反射、Event Bus 或微服務 RPC，靜態追蹤會在介面或派發邊界停止。建議搭配原生 `ripgrep` 或 LSP 工具進行跨介面引用查詢。
 - **無持久化磁碟索引（On-the-fly Parsing）**：採即時動態掃描（僅於長駐 MCP Session 內搭配記憶體 `mtime` 快取）；若用於超過 ~100 KLOC 或 5,000+ 個檔案的超大型 Monorepo，冷啟動掃描會有明顯的 I/O 與 CPU 延遲，此類規模建議改用 Sourcegraph SCIP 或 IDE 內建預索引方案。
 
-#### 跨專案 32K 參考基準測試（CLI / 核心引擎）
-於三大開源專案（TypeScript **Hono**、Python **HTTPX**、Go **Gin**）進行跨檔呼叫追蹤與改碼基準實測結果如下：
-
-| 上下文模式 | 平均輸入 Tokens | Token 節省幅度 | Hono (TS) | HTTPX (Py) | Gin (Go) | 改碼總通過率 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **完整核心目錄（對照基準）** | ~215,000 | — | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** |
-| **ContextSlice `32K`（CLI / 網頁版預設）** | **32,768** | **-85.1%** | ✅ PASS | ✅ PASS | ✅ PASS | **100% (3/3)** 🏆 |
-| **ContextSlice `16K`** | 16,384 | -92.4% | ❌ FAIL | ❌ FAIL | ✅ PASS | 33.3% (1/3) |
-| **ContextSlice `8K`** | 8,192 | -96.2% | ❌ FAIL | ⚠️ Partial | ✅ PASS | 33.3% (1/3) |
-
-> **補充說明**：`v0.5.2`（延續 `v0.4.8+` 規範）`ctxslice-mcp` 預設改採 `8,000` Tokens ＋ `38,000` 字元護欄，並於全流程嚴格守住 `used <= budget`；若核心焦點實作超出當前預算，系統會自動折疊並附上 `[Budget Notice]` 指引 Agent 以建議預算重試。
 
 ---
 
