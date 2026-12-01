@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.5.6`)
+# ContextSlice Studio (`v0.5.7`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -224,6 +224,10 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.5.7` (2026-12-01)
+- **P1 C/C++ Pointer & Reference Function Extraction Fix**: Updated C/C++ regex & Tree-sitter extractors (`src/engine/scriptGenerators.ts` and `src/engine/astParser.ts`) to support pointer (`*`, `**`) and reference (`&`) return modifiers with or without whitespace, strip leading `*` and `&` from extracted function names (so `dict *dictCreate(dictType *type)` indexes cleanly as `dictCreate` instead of being missed), require a real return-type identifier before matching C/C++ declarations (eliminating indented call false positives), and cache per-file comment/string masking in `findBraceEnd` via `WeakMap` for fast C/C++ multi-thousand-line parsing (verified on `redis/redis` `dictCreate` at `4K` budget).
+- **Dependency Coverage List (`<dependency_coverage>` / `[FOLDED]`) & TS Private Method Extraction**: Appended explicit `[FOLDED]: <symbol> (<filePath>:<startLine>)` markers at the end of `<context_slice>` outputs (ranking 1-hop/2-hop call-graph dependencies and folded skeletons before giant parent classes while preserving `used <= budget`), and added `#privateMethod` extraction in `extractTsClassMembers` (linking `Context.text -> Context.newResponse -> createResponseInstance` on `honojs/hono` at `8K` budget so small models like Qwen3.5-4B can directly target `<expand_symbol>createResponseInstance</expand_symbol>`).
 
 #### `v0.5.6` (2026-12-01)
 - **Modern TS/JS Arrow Property Method Extraction**: Added unified matching in `extractTsClassMembers` to extract class field arrow properties like `propertyName: ReturnType = (params) => { ... }` and `propertyName = async (params) => { ... }` (fixing `hono Context.text` and similar arrow property methods).
@@ -622,6 +626,10 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.5.7`（2026-12-01）
+- **修復 P1（C/C++ 指標／參考函式名漏抓與解析效能優化）**：更新 `src/engine/scriptGenerators.ts` 與 `src/engine/astParser.ts` 的 C/C++ 正則與 Tree-sitter 查詢提取器，支援回傳型別與函式名稱之間無空白的指標／參考修飾符（`*`、`**`、`&`），並剝除函式名前導的 `*` 與 `&`，確保 `dict *dictCreate(dictType *type)` 能精準索引為 `dictCreate`；同步強制檢查回傳型別識別字（排除函式體內縮排呼叫誤判）並在 `findBraceEnd` 以 `WeakMap` 快取單檔遮罩行，大幅加速大型 C/C++ 專案解析（已於真實 `redis/redis` 倉儲 `--budget 4000` 驗收通過）。
+- **實作 Dependency Coverage 清單（`[FOLDED]`）與 TS 私有方法連結補齊**：於 `<context_slice>` 輸出末尾附上 `<dependency_coverage>` 清單與明確標記（例如 `[FOLDED]: createResponseInstance (src/context.ts:288)`），依呼叫圖 `1-hop`／`2-hop` 與折疊骨架優先序排列且優先保留葉節點相依符號（嚴格守住 `used <= budget`），並補齊 `extractTsClassMembers` 對 `#privateMethod`（如 `#newResponse`）的提取，讓 Qwen3.5-4B 等輕量模型在 `hono` `8K` 起手時即可精準請求 `<expand_symbol>createResponseInstance</expand_symbol>`，不再盲目請求整個 `Context` 類別。
 
 #### `v0.5.6`（2026-12-01）
 - **現代 TS/JS 箭頭屬性方法提取**：於 `extractTsClassMembers` 新增統一模式，用於提取類別欄位箭頭屬性（如 `propertyName: ReturnType = (params) => { ... }` 與 `propertyName = async (params) => { ... }`），精準解決 `hono Context.text` 等箭頭屬性方法未被作為獨立方法區塊提取的問題。

@@ -1213,8 +1213,13 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
 
   // 3. Build undirected adjacency list for BFS (both callers & callees matter for safe code edits)
   const adj = new Map<string, Set<string>>();
-  for (const n of nodes) adj.set(n.id, new Set());
+  const outAdj = new Map<string, Set<string>>();
+  for (const n of nodes) {
+    adj.set(n.id, new Set());
+    outAdj.set(n.id, new Set());
+  }
   for (const edge of edges) {
+    outAdj.get(edge.sourceNodeId)?.add(edge.targetNodeId);
     adj.get(edge.sourceNodeId)?.add(edge.targetNodeId);
     adj.get(edge.targetNodeId)?.add(edge.sourceNodeId);
   }
@@ -1241,13 +1246,36 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     }
   }
 
+  // Directed downstream callee BFS for accurate dependency coverage
+  const calleeHopMap = new Map<string, number>();
+  const calleeMaxHops = Math.max(2, maxHops);
+  const calleeQ: Array<{ id: string; hop: number }> = [];
+  for (const fId of focalIds) {
+    calleeHopMap.set(fId, 0);
+    calleeQ.push({ id: fId, hop: 0 });
+  }
+  let cHead = 0;
+  while (cHead < calleeQ.length) {
+    const curr = calleeQ[cHead++];
+    if (curr.hop >= calleeMaxHops) continue;
+    const outs = outAdj.get(curr.id);
+    if (!outs) continue;
+    for (const nb of outs) {
+      if (!calleeHopMap.has(nb)) {
+        calleeHopMap.set(nb, curr.hop + 1);
+        calleeQ.push({ id: nb, hop: curr.hop + 1 });
+      }
+    }
+  }
+
   // 4. Two-Pass Priority Ordering (Focal Targets FIRST, then 1-hop/direct core, then capped peripheral hop >= 2)
   const plansMap = new Map<string, ComputedNodePlan>();
   const safeBudget = budgetTokens > 0 ? Math.max(0, Math.floor(budgetTokens * 0.98)) : 0;
   const packetOverheadTokens = 110;
+  const coverageReserveTokens = safeBudget >= 2000 ? Math.min(180, Math.floor(safeBudget * 0.03)) : 0;
   const FILE_WRAPPER_RESERVE = 28;
   const BLOCK_WRAPPER_RESERVE = 28;
-  let remainingBudget = Math.max(0, safeBudget - packetOverheadTokens);
+  let remainingBudget = Math.max(0, safeBudget - packetOverheadTokens - coverageReserveTokens);
   const docBudgetCap = intent === 'text' && !roleIntents.wantsTests
     ? Math.floor(safeBudget * 0.7)
     : hasSourceMatches
@@ -1967,6 +1995,68 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   }
 
   let keptMapBlocks = [...mapBlocks];
+  let coverageLimit = (budgetTokens > 0 && budgetTokens <= 4500) ? 6 : 12;
+  const buildDependencyCoverage = (limit: number): AstSymbolNode[] => {
+    if (limit <= 0) return [];
+    const renderedFullIds = new Set<string>();
+    const renderedSkelIds = new Set<string>();
+    for (const rf of renderableFiles) {
+      if (rf.stubWinner) continue;
+      for (const blk of rf.blocks) {
+        if (blk.kind === 'full') renderedFullIds.add(blk.plan.node.id);
+        else renderedSkelIds.add(blk.plan.node.id);
+      }
+    }
+    const candidates: Array<{
+      node: AstSymbolNode;
+      isGiantClass: boolean;
+      tierPri: number;
+      inFocalFile: boolean;
+      kindPri: number;
+      score: number;
+    }> = [];
+    const seenKeys = new Set<string>();
+    for (const p of nodePlans) {
+      const n = p.node;
+      if (!isStructuralDefNode(n)) continue;
+      const nRole = classifyFileRole(n.filePath);
+      if (nRole === 'doc' || nRole === 'data') continue;
+      if (stubDemotedByFileId.has(n.fileId)) continue;
+      if (renderedFullIds.has(n.id)) continue;
+      const k = `${n.filePath}:${n.startLine}`;
+      if (seenKeys.has(k)) continue;
+      const hop = hopMap.get(n.id);
+      const calleeHop = calleeHopMap.get(n.id);
+      const isSkel = renderedSkelIds.has(n.id);
+      if (hop === undefined && calleeHop === undefined && !isSkel && p.relevanceScore <= 0) continue;
+      seenKeys.add(k);
+      const isGiantClass = n.kind === 'class' && n.lineCount > 50;
+      const inFocalFile = focalFileIds.has(n.fileId);
+      const tierPri =
+        (calleeHop === 1 && inFocalFile) ? 0 :
+        (calleeHop === 2 && inFocalFile) ? 1 :
+        calleeHop === 1 ? 2 :
+        calleeHop === 2 ? 3 :
+        (inFocalFile && hop === 1) ? 4 :
+        hop === 1 ? 5 :
+        (inFocalFile && hop === 2) ? 6 :
+        (inFocalFile && isSkel) ? 7 :
+        hop === 2 ? 8 :
+        inFocalFile ? 9 :
+        isSkel ? 10 : 11;
+      const kindPri = (n.kind === 'function' || n.kind === 'method' || n.kind === 'const') ? 0 : 1;
+      candidates.push({ node: n, isGiantClass, tierPri, inFocalFile, kindPri, score: p.relevanceScore });
+    }
+    candidates.sort((a, b) =>
+      (a.isGiantClass === b.isGiantClass ? 0 : a.isGiantClass ? 1 : -1) ||
+      (a.tierPri - b.tierPri) ||
+      (a.inFocalFile === b.inFocalFile ? 0 : a.inFocalFile ? -1 : 1) ||
+      (a.kindPri - b.kindPri) ||
+      (b.score - a.score) ||
+      (a.node.startLine - b.node.startLine)
+    );
+    return candidates.slice(0, limit).map((c) => c.node);
+  };
   const recommendedBudget =
     focalRequiredTokens > budgetTokens
       ? computeRecommendedBudget(focalRequiredTokens)
@@ -2044,6 +2134,15 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       packetSections.push('  </repo_symbol_map>');
     }
 
+    const coverageNodes = buildDependencyCoverage(coverageLimit);
+    if (coverageNodes.length > 0) {
+      packetSections.push('  <dependency_coverage>');
+      for (const cn of coverageNodes) {
+        packetSections.push(`    [FOLDED]: ${escapeXmlText(cn.name)} (${escapeXmlText(cn.filePath)}:${cn.startLine})`);
+      }
+      packetSections.push('  </dependency_coverage>');
+    }
+
     packetSections.push('</context_slice>');
     return packetSections.join('\n');
   };
@@ -2105,6 +2204,10 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
           }
         }
       }
+      if (!trimmed && coverageLimit > 6) {
+        coverageLimit = 6;
+        trimmed = true;
+      }
       if (!trimmed) {
         for (let fi = renderableFiles.length - 1; fi >= 0 && !trimmed; fi--) {
           const blocksRef = renderableFiles[fi].blocks;
@@ -2114,6 +2217,10 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
             trimmed = true;
           }
         }
+      }
+      if (!trimmed && coverageLimit > 3) {
+        coverageLimit = 3;
+        trimmed = true;
       }
       if (!trimmed) {
         // Last resort: fold largest focal block further so final XML fits strictly inside budgetTokens
@@ -2157,6 +2264,10 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
             focalRequiredTokens = droppedFile.blocks.reduce((acc, b) => acc + b.plan.node.rawTokens + 38, 0);
           }
         }
+        trimmed = true;
+      }
+      if (!trimmed && coverageLimit > 0) {
+        coverageLimit = 0;
         trimmed = true;
       }
       if (!trimmed) break;

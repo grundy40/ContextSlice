@@ -380,17 +380,23 @@ function maskCommentsAndStrings(code) {
   return code
     .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
     .replace(/\/\/.*$/gm, (m) => ' '.repeat(m.length))
-    .replace(/(?:^|[^\w$.])#(?![A-Za-z_$][A-Za-z0-9_$]*(?:\s*[:=;(]|\s+in\b)).*$/gm, (m) => ' '.repeat(m.length))
+    .replace(/(?:^|[^\w$.\r\n])#(?![A-Za-z_$][A-Za-z0-9_$]*(?:\s*[:=;(]|\s+in\b)).*$/gm, (m) => m.replace(/[^\n]/g, ' '))
     .replace(/\x60(?:\\[\s\S]|[^\x60\\])*\x60/g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/"(?:\\.|[^"\\\n])*"/g, (m) => ' '.repeat(m.length))
-    .replace(/'(?:\\.|[^'\\\n])*'/g, (m) => ' '.repeat(m.length));
+    .replace(/"(?:\\.|[^"\\\n])*"/g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/'(?:\\.|[^'\\\n])*'/g, (m) => m.replace(/[^\n]/g, ' '));
 }
 
+const FIND_BRACE_END_MASK_CACHE = new WeakMap();
+
 function findBraceEnd(lines, startIdx) {
-  const maskedLines = maskCommentsAndStrings(lines.slice(startIdx).join('\n')).split('\n');
-  let depth = 0, opened = false, endRel = 0;
+  let maskedLines = FIND_BRACE_END_MASK_CACHE.get(lines);
+  if (!maskedLines) {
+    maskedLines = maskCommentsAndStrings(lines.join('\n')).split('\n');
+    FIND_BRACE_END_MASK_CACHE.set(lines, maskedLines);
+  }
+  let depth = 0, opened = false, endIdx = startIdx;
   let parenDepth = 0, bracketDepth = 0, angleDepth = 0;
-  for (let j = 0; j < maskedLines.length; j++) {
+  for (let j = startIdx; j < maskedLines.length; j++) {
     const line = maskedLines[j];
     for (let k = 0; k < line.length; k++) {
       const ch = line[k];
@@ -408,11 +414,11 @@ function findBraceEnd(lines, startIdx) {
       if (ch === '{') { depth++; opened = true; }
       else if (ch === '}') depth--;
     }
-    endRel = j;
+    endIdx = j;
     if (opened && depth <= 0) break;
     if (!opened && parenDepth === 0 && bracketDepth === 0 && line.trim().endsWith(';')) break;
   }
-  return startIdx + endRel;
+  return endIdx;
 }
 
 function findKotlinExprEndLine(lines, startIdx) {
@@ -679,8 +685,37 @@ function extractBlocks(code, ext, fileName) {
       if (m) {
         kind = 'class'; name = m[1];
       } else {
-        m = line.match(/^(?:(?:inline|static|virtual|explicit|constexpr|friend)\s+)*[\w:*&<>\[\]\s]+\s+([A-Za-z0-9_]+)\s*\([^;)]*\)\s*(?:const)?\s*(?:noexcept)?\s*\{?/);
-        if (m && !line.includes('return ') && !line.includes('typedef ')) { name = m[1]; kind = 'function'; }
+        m = line.match(/^\s*(?:(?:inline|static|virtual|explicit|constexpr|friend|extern)\s+)*[A-Za-z_][\w:*&<>\[\]\s]*?(?:\s+[*&\s]*|[*&]+\s*)([*&\s]*[A-Za-z_~][A-Za-z0-9_:~]*(?:::[A-Za-z_~][A-Za-z0-9_]*)?)\s*\(/);
+        if (m && !trimmed.startsWith('return ') && !trimmed.startsWith('typedef ') && !line.includes('return ') && !line.includes('typedef ')) {
+          const cleanName = m[1].replace(/^[*&\s]+/, '');
+          const shortCand = cleanName.includes('::') ? cleanName.split('::').pop() : cleanName;
+          const openPos = line.indexOf('(');
+          const hasAssignBeforeParen = openPos !== -1 && line.slice(0, openPos).includes('=');
+          if (cleanName && !hasAssignBeforeParen && !['if', 'for', 'while', 'switch', 'catch', 'return', 'sizeof', 'typeof', 'else', 'do', 'typedef'].includes(shortCand)) {
+            let parenD = 0, closedParen = false, hasBodyOrSemi = false;
+            const maxLook = Math.min(lines.length - 1, i + 10);
+            for (let scan = i; scan <= maxLook; scan++) {
+              const cleanScan = maskCommentsAndStrings(lines[scan]);
+              for (let ci = (scan === i ? openPos : 0); ci < cleanScan.length; ci++) {
+                const ch = cleanScan[ci];
+                if (ch === '(') parenD++;
+                else if (ch === ')') {
+                  parenD--;
+                  if (parenD === 0) closedParen = true;
+                } else if (closedParen && (ch === '{' || ch === ';')) {
+                  hasBodyOrSemi = true;
+                  break;
+                }
+              }
+              if (hasBodyOrSemi) break;
+              if (closedParen && scan > i && cleanScan.trim() === '') break;
+            }
+            if (closedParen && (hasBodyOrSemi || (i + 1 < lines.length && lines[i + 1].trimStart().startsWith('{')))) {
+              name = cleanName;
+              kind = 'function';
+            }
+          }
+        }
       }
       if (name) {
         const end = findBraceEnd(lines, i);
@@ -2491,10 +2526,10 @@ function extractTsClassMembers(lines, classStartIdx, classEndIdx, exported, mask
     const mLine = maskedClassLines[relIdx] || '';
 
     if (depth === 1 && trimmed && !trimmed.startsWith('//') && !trimmed.startsWith('/*') && !trimmed.startsWith('*') && absIdx < classEndIdx) {
-      // 1) Standard class method: 'async text(...) { ... }'
-      const methodMatch = rawLine.match(/^\s{1,8}(?:(?:public|private|protected|async|static|override|abstract|get|set)\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(/);
+      // 1) Standard class method: 'async text(...) { ... }', '#newResponse(...) { ... }'
+      const methodMatch = rawLine.match(/^\s{1,8}(?:(?:public|private|protected|async|static|override|abstract|get|set)\s+)*([A-Za-z_$#][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(/);
       if (methodMatch && !['if', 'for', 'while', 'switch', 'catch', 'constructor'].includes(methodMatch[1])) {
-        const rawMethodName = methodMatch[1];
+        const rawMethodName = methodMatch[1].replace(/^#/, '');
         const mName = className ? (className + '.' + rawMethodName) : rawMethodName;
         let braceRelLine = relIdx;
         while (braceRelLine < maskedClassLines.length && braceRelLine - relIdx < 8 && !maskedClassLines[braceRelLine].includes('{')) {
@@ -3334,7 +3369,7 @@ function assembleContextSliceXml(opts) {
   const constSymbolNames = new Set();
   for (let i = 0; i < scored.length; i++) {
     const b = scored[i];
-    if (b.name && b.kind !== 'module' && !controlWords.has(b.name)) {
+    if (b.name && b.kind !== 'module' && b.role !== 'doc' && b.role !== 'data' && b.defStrength !== 'fenced' && !controlWords.has(b.name)) {
       const rawShort = b.name.includes('.') ? b.name.split('.').pop() : b.name;
       const names = (b.kind === 'const' && rawShort.includes(','))
         ? rawShort.split(',').map((s) => s.trim()).filter(Boolean)
@@ -3357,6 +3392,7 @@ function assembleContextSliceXml(opts) {
   // v0.5.5: O(1) Hash lookup optimization for call graph construction
   // Pre-extract tokens from masked content for constant-time symbol lookup
   const callAdj = Array.from({ length: scored.length }, () => new Set());
+  const callOutAdj = Array.from({ length: scored.length }, () => new Set());
   for (let i = 0; i < scored.length; i++) {
     const caller = scored[i];
     // v0.5.5: Only call maskFn when we have actual content to analyze
@@ -3382,6 +3418,7 @@ function assembleContextSliceXml(opts) {
       for (const t of targets) {
         const target = scored[t];
         if (isChildMethodOf(target, caller) || isChildMethodOf(caller, target)) continue;
+        callOutAdj[i].add(t);
         callAdj[i].add(t);
         callAdj[t].add(i);
       }
@@ -3487,6 +3524,24 @@ function assembleContextSliceXml(opts) {
     }
   }
 
+  // Directed downstream callee BFS (max 2+ hops) for accurate dependency coverage
+  const calleeHopDistances = new Map();
+  const calleeMaxHops = Math.max(2, maxHops);
+  const calleeQ = [...focalSet];
+  for (const fi of calleeQ) calleeHopDistances.set(fi, 0);
+  let cqHead = 0;
+  while (cqHead < calleeQ.length) {
+    const curr = calleeQ[cqHead++];
+    const curHop = calleeHopDistances.get(curr) ?? 0;
+    if (curHop >= calleeMaxHops) continue;
+    for (const nbr of callOutAdj[curr]) {
+      if (!calleeHopDistances.has(nbr)) {
+        calleeHopDistances.set(nbr, curHop + 1);
+        calleeQ.push(nbr);
+      }
+    }
+  }
+
   const fileHeaderTokenCache = new Map();
   for (const [fp, hdr] of fileHeaders.entries()) {
     if (PLAIN_TEXT_CONFIG_EXT_RE.test(fp) || DOC_EXT_RE.test(fp) || HTML_EXT_RE.test(fp) || isPureDataOrLockFile(fp)) continue;
@@ -3552,9 +3607,10 @@ function assembleContextSliceXml(opts) {
 
   const safeBudget = budget > 0 ? Math.max(0, Math.floor(budget * 0.98)) : 0;
   const packetOverhead = 110;
+  const coverageReserve = safeBudget >= 2000 ? Math.min(180, Math.floor(safeBudget * 0.03)) : 0;
   const FILE_WRAPPER_RESERVE = 28;
   const BLOCK_WRAPPER_RESERVE = 28;
-  let remaining = Math.max(0, safeBudget - packetOverhead);
+  let remaining = Math.max(0, safeBudget - packetOverhead - coverageReserve);
   let docBudgetUsed = 0;
   let testBudgetUsed = 0;
   let peripheralBudgetUsed = 0;
@@ -4002,6 +4058,60 @@ function assembleContextSliceXml(opts) {
   let keptOmitted = candidateItems
     .filter((it) => it.score > 0 && !includedIds.has(it.filePath + ':' + it.startLine) && !stubDemotedByFile.has(it.filePath))
     .slice(0, 3);
+  let coverageLimit = (budget > 0 && budget <= 4500) ? 6 : 12;
+  const buildDependencyCoverage = (limit) => {
+    if (limit <= 0) return [];
+    const renderedFullKeys = new Set();
+    const renderedSkelKeys = new Set();
+    for (const rf of renderFiles) {
+      if (rf.stubWinner) continue;
+      for (const blk of rf.blocks) {
+        const k = blk.item.filePath + ':' + blk.item.startLine;
+        if (blk.tier === 'full') renderedFullKeys.add(k);
+        else renderedSkelKeys.add(k);
+      }
+    }
+    const candidates = [];
+    const seenKeys = new Set();
+    for (let i = 0; i < scored.length; i++) {
+      const b = scored[i];
+      if (!isStructuralDefBlock(b)) continue;
+      if (b.role === 'doc' || b.role === 'data') continue;
+      if (stubDemotedByFile.has(b.filePath)) continue;
+      const k = b.filePath + ':' + b.startLine;
+      if (renderedFullKeys.has(k) || seenKeys.has(k)) continue;
+      const hop = hopDistances.get(i);
+      const calleeHop = calleeHopDistances.get(i);
+      const isSkel = renderedSkelKeys.has(k);
+      if (hop === undefined && calleeHop === undefined && !isSkel && b.score <= 0) continue;
+      seenKeys.add(k);
+      const isGiantClass = b.kind === 'class' && b.lineCount > 50;
+      const inFocalFile = focalFiles.has(b.filePath);
+      const tierPri =
+        (calleeHop === 1 && inFocalFile) ? 0 :
+        (calleeHop === 2 && inFocalFile) ? 1 :
+        calleeHop === 1 ? 2 :
+        calleeHop === 2 ? 3 :
+        (inFocalFile && hop === 1) ? 4 :
+        hop === 1 ? 5 :
+        (inFocalFile && hop === 2) ? 6 :
+        (inFocalFile && isSkel) ? 7 :
+        hop === 2 ? 8 :
+        inFocalFile ? 9 :
+        isSkel ? 10 : 11;
+      const kindPri = (b.kind === 'function' || b.kind === 'method' || b.kind === 'const') ? 0 : 1;
+      candidates.push({ b, isGiantClass, tierPri, inFocalFile, kindPri });
+    }
+    candidates.sort((a, b) =>
+      (a.isGiantClass === b.isGiantClass ? 0 : a.isGiantClass ? 1 : -1) ||
+      (a.tierPri - b.tierPri) ||
+      (a.inFocalFile === b.inFocalFile ? 0 : a.inFocalFile ? -1 : 1) ||
+      (a.kindPri - b.kindPri) ||
+      (b.b.score - a.b.score) ||
+      (a.b.startLine - b.b.startLine)
+    );
+    return candidates.slice(0, limit).map((c) => c.b);
+  };
   const expandAttr = autoExpandedNames.length > 0 ? ' autoExpanded="' + escapeXmlAttr(autoExpandedNames.join(',')) + '"' : '';
   const recommendedBudget = focalRequiredTokens > budget ? computeRecommendedBudget(focalRequiredTokens) : budget;
 
@@ -4058,6 +4168,14 @@ function assembleContextSliceXml(opts) {
         out.push('    <!-- Omitted: ' + o.filePath + ':' + o.startLine + ' (' + o.name + ', score: ' + o.score.toFixed(1) + ') — consider expanding -->');
       }
       out.push('  </omitted_top_matches>');
+    }
+    const coverageItems = buildDependencyCoverage(coverageLimit);
+    if (coverageItems.length > 0) {
+      out.push('  <dependency_coverage>');
+      for (const ci of coverageItems) {
+        out.push('    [FOLDED]: ' + escapeXmlText(ci.name) + ' (' + escapeXmlText(ci.filePath) + ':' + ci.startLine + ')');
+      }
+      out.push('  </dependency_coverage>');
     }
     out.push('</context_slice>');
     return out.join('\n');
@@ -4122,6 +4240,10 @@ function assembleContextSliceXml(opts) {
           }
         }
       }
+      if (!trimmed && coverageLimit > 6) {
+        coverageLimit = 6;
+        trimmed = true;
+      }
       if (!trimmed) {
         for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
           const blks = renderFiles[fi].blocks;
@@ -4131,6 +4253,10 @@ function assembleContextSliceXml(opts) {
             trimmed = true;
           }
         }
+      }
+      if (!trimmed && coverageLimit > 3) {
+        coverageLimit = 3;
+        trimmed = true;
       }
       if (!trimmed) {
         let largestFi = -1;
@@ -4174,6 +4300,10 @@ function assembleContextSliceXml(opts) {
             focalRequiredTokens = droppedFile.blocks.reduce((acc, b) => acc + (b.item.origRawTk || b.item.rawTk) + 38, 0);
           }
         }
+        trimmed = true;
+      }
+      if (!trimmed && coverageLimit > 0) {
+        coverageLimit = 0;
         trimmed = true;
       }
       if (!trimmed) break;
@@ -4628,7 +4758,7 @@ const TREE_SITTER_QUERIES = {
   tsx: '(function_declaration name: (identifier) @name) @body (class_declaration name: (type_identifier) @name) @body (interface_declaration name: (type_identifier) @name) @body (method_definition name: (property_identifier) @name) @body',
   java: '(method_declaration name: (identifier) @name) @body (class_declaration name: (identifier) @name) @body (interface_declaration name: (identifier) @name) @body',
   c_sharp: '(method_declaration name: (identifier) @name) @body (class_declaration name: (identifier) @name) @body (interface_declaration name: (identifier) @name) @body',
-  cpp: '(function_definition declarator: (function_declarator declarator: (_) @name)) @body (class_specifier name: (type_identifier) @name) @body (struct_specifier name: (type_identifier) @name) @body',
+  cpp: '(function_definition declarator: (function_declarator declarator: (_) @name)) @body (function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: (_) @name))) @body (function_definition declarator: (pointer_declarator declarator: (pointer_declarator declarator: (function_declarator declarator: (_) @name)))) @body (function_definition declarator: (reference_declarator (function_declarator declarator: (_) @name))) @body (class_specifier name: (type_identifier) @name) @body (struct_specifier name: (type_identifier) @name) @body',
 };
 
 let tsParserClassPromise = null;
@@ -4720,7 +4850,7 @@ async function extractBlocksWithTreeSitter(code, ext, fileName) {
       if (!bodyCap || !nameCap) continue;
       const rawStartLine = bodyCap.node.startPosition.row + 1;
       const endLine = bodyCap.node.endPosition.row + 1;
-      const rawName = String(nameCap.node.text || '').trim();
+      const rawName = String(nameCap.node.text || '').trim().replace(/^[*&\s]+/, '');
       if (!rawName) continue;
 
       const nodeType = bodyCap.node.type || 'function';

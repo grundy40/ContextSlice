@@ -1563,12 +1563,12 @@ function parseCCppSymbols(file: CodeFile): AstSymbolNode[] {
   }
 
   // 2. Top-level / Class::Method function definitions
-  const fnRe = /^([A-Za-z_~][A-Za-z0-9_:<>*& \t]*?)[ \t]+([A-Za-z_~][A-Za-z0-9_:]*(?:::[A-Za-z_~][A-Za-z0-9_]*)?)[ \t]*\([^;{}]*\)[ \t]*(?:const[ \t]*)?(?:noexcept[ \t]*)?(?:override[ \t]*)?\{/gm;
+  const fnRe = /^([A-Za-z_~][A-Za-z0-9_:<>*& \t]*?)(?:[ \t]+[*&\t ]*|[*&]+[ \t]*)([*&\s]*[A-Za-z_~][A-Za-z0-9_:]*(?:::[A-Za-z_~][A-Za-z0-9_]*)?)[ \t]*\([^;{}]*\)[ \t\r\n]*(?:const[ \t\r\n]*)?(?:noexcept[ \t\r\n]*)?(?:override[ \t\r\n]*)?\{/gm;
   while ((m = fnRe.exec(content)) !== null) {
     const startIdx = m.index;
     const declLine = getLineNumberAt(content, startIdx);
     if (isCovered(declLine)) continue;
-    const name = m[2];
+    const name = m[2].replace(/^[*&\s]+/, '');
     const shortName = name.includes('::') ? name.split('::').pop()! : name;
     if (CONTROL_FLOW_WORDS.has(shortName)) continue;
 
