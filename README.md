@@ -226,7 +226,8 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ### 8. Changelog
 
 #### `v0.5.6` (2026-12-01)
-- **Modern TS/JS Arrow Property Method Extraction**: Added unified regex pattern to extract class field arrow properties like `propertyName: ReturnType = (params) => { ... }` and `propertyName = async (params) => { ... }`. Specifically fixes `hono Context.text` and similar arrow property methods that were previously not extracted as independent method blocks.
+- **Modern TS/JS Arrow Property Method Extraction**: Added unified matching in `extractTsClassMembers` to extract class field arrow properties like `propertyName: ReturnType = (params) => { ... }` and `propertyName = async (params) => { ... }` (fixing `hono Context.text` and similar arrow property methods).
+- **Arrow-Field Loop, Generic Default Braces & Private Field Masking Fixes**: Fixed `ReferenceError: i is not defined` in `extractTsClassMembers` (using `absIdx` and masked `depth`/`relIdx` tracking), scanned `maskedClassLines` and stopped at expression-bodied arrows so JSDoc `@example` arrows do not swallow subsequent methods, skipped `{}` inside `(...)`/`[...]`/`<...>` before class/block opening braces in `findBraceEnd` and `extractTsClassMembers` (preventing premature close on declarations like `class Context<..., I extends Input = {},>`), and prevented `maskCommentsAndStrings` from treating JS/TS `#privateField` tokens as `#` comments or collapsing multi-line quotes.
 
 #### `v0.5.5` (2026-12-01)
 - **Call Graph O(1) Hash Lookup Optimization**: Replaced nested O(N × S) string scanning with single-pass identifier extraction + O(1) `Map` lookup for call adjacency construction. Reduces `auth login` query time from 56s to ~2-3s on large projects by extracting tokens via regex once per caller and checking `symbolMap.get(tok)` instead of `maskedCaller.includes(sym)` for each defined symbol.
@@ -623,7 +624,8 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ### 8. 版本更新紀錄（Changelog）
 
 #### `v0.5.6`（2026-12-01）
-- **現代 TS/JS 箭頭屬性方法提取**：新增統一正則模式，用於提取類別欄位箭頭屬性，如 `propertyName: ReturnType = (params) => { ... }` 與 `propertyName = async (params) => { ... }`。專為修復 `hono Context.text` 等箭頭屬性方法未被作為獨立方法區塊提取問題。
+- **現代 TS/JS 箭頭屬性方法提取**：於 `extractTsClassMembers` 新增統一模式，用於提取類別欄位箭頭屬性（如 `propertyName: ReturnType = (params) => { ... }` 與 `propertyName = async (params) => { ... }`），精準解決 `hono Context.text` 等箭頭屬性方法未被作為獨立方法區塊提取的問題。
+- **類別箭頭屬性迴圈、泛型預設物件括號與私有欄位遮罩修復**：修正 `extractTsClassMembers` 誤用未定義變數 `i` 導致的 `ReferenceError`（全面改為 `absIdx` 並對齊遮罩後大括號深度與 `relIdx` 推進）；改以 `maskedClassLines` 掃描箭頭主體並於單行運算式箭頭處中止，避免 JSDoc `@example` 內的 `=> {` 吞併後續方法；於 `findBraceEnd` 與 `extractTsClassMembers` 開啟主體 `{` 前跳過 `()` / `[]` / `<>` 內的 `{}`（防止 `class Context<..., I extends Input = {},>` 提前閉合）；並修正 `maskCommentsAndStrings` 避免將 JS/TS `#privateField` 誤判為 `#` 註解或使跨行引號遺失換行符。
 
 #### `v0.5.5`（2026-12-01）
 - **呼叫圖 O(1) 雜湊查表極速優化**：將嵌套 O(N × S) 的字串掃描改為單趟識別字提取 + O(1) `Map` 查表，用正則一次性提取呼叫方的 token 並透過 `symbolMap.get(tok)` 取代 `maskedCaller.includes(sym)` 迭代檢查，將 `auth login` 等查詢在大型專案中從 56 秒降至約 2-3 秒。

@@ -380,25 +380,37 @@ function maskCommentsAndStrings(code) {
   return code
     .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
     .replace(/\/\/.*$/gm, (m) => ' '.repeat(m.length))
-    .replace(/#.*$/gm, (m) => ' '.repeat(m.length))
+    .replace(/(?:^|[^\w$.])#(?![A-Za-z_$][A-Za-z0-9_$]*(?:\s*[:=;(]|\s+in\b)).*$/gm, (m) => ' '.repeat(m.length))
     .replace(/\x60(?:\\[\s\S]|[^\x60\\])*\x60/g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/"(?:\\.|[^"\\])*"/g, (m) => ' '.repeat(m.length))
-    .replace(/'(?:\\.|[^'\\])*'/g, (m) => ' '.repeat(m.length));
+    .replace(/"(?:\\.|[^"\\\n])*"/g, (m) => ' '.repeat(m.length))
+    .replace(/'(?:\\.|[^'\\\n])*'/g, (m) => ' '.repeat(m.length));
 }
 
 function findBraceEnd(lines, startIdx) {
   const maskedLines = maskCommentsAndStrings(lines.slice(startIdx).join('\n')).split('\n');
   let depth = 0, opened = false, endRel = 0;
+  let parenDepth = 0, bracketDepth = 0, angleDepth = 0;
   for (let j = 0; j < maskedLines.length; j++) {
     const line = maskedLines[j];
     for (let k = 0; k < line.length; k++) {
       const ch = line[k];
+      if (!opened) {
+        const next = line[k + 1];
+        const prev = line[k - 1];
+        if (ch === '(') { parenDepth++; continue; }
+        if (ch === ')') { parenDepth = Math.max(0, parenDepth - 1); continue; }
+        if (ch === '[') { bracketDepth++; continue; }
+        if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); continue; }
+        if (ch === '<' && next !== '<' && next !== '=' && next !== '-') { angleDepth++; continue; }
+        if (ch === '>' && prev !== '=' && prev !== '-' && prev !== '>' && next !== '>' && next !== '=') { angleDepth = Math.max(0, angleDepth - 1); continue; }
+        if (parenDepth > 0 || bracketDepth > 0 || angleDepth > 0) continue;
+      }
       if (ch === '{') { depth++; opened = true; }
       else if (ch === '}') depth--;
     }
     endRel = j;
     if (opened && depth <= 0) break;
-    if (!opened && line.trim().endsWith(';')) break;
+    if (!opened && parenDepth === 0 && bracketDepth === 0 && line.trim().endsWith(';')) break;
   }
   return startIdx + endRel;
 }
@@ -2468,6 +2480,9 @@ function extractTsClassMembers(lines, classStartIdx, classEndIdx, exported, mask
   let depth = 0;
   let opened = false;
   let relIdx = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let angleDepth = 0;
 
   while (relIdx < maskedClassLines.length) {
     const absIdx = classStartIdx + relIdx;
@@ -2522,27 +2537,36 @@ function extractTsClassMembers(lines, classStartIdx, classEndIdx, exported, mask
       if (arrowFieldMatch && !['if', 'for', 'while', 'switch', 'catch', 'return'].includes(arrowFieldMatch[1])) {
         const rawFieldName = arrowFieldMatch[1].replace(/^#/, '');
         const fName = className ? (className + '.' + rawFieldName) : rawFieldName;
-        // Check if this contains an arrow function by looking for '=>' in nearby lines
+        // Check if this contains an arrow function by looking for '=>' in nearby masked lines
         let bodyBraceLineAbs = -1;
-        for (let scan = i; scan <= Math.min(classEndIdx - 1, i + 20); scan++) {
-          const sTrim = lines[scan].trim();
+        for (let scan = absIdx; scan <= Math.min(classEndIdx - 1, absIdx + 20); scan++) {
+          const mScan = maskedClassLines[scan - classStartIdx] || '';
+          const sTrim = mScan.trim();
           if (sTrim.includes('=>')) {
-            const braceInLine = lines[scan].indexOf('{');
-            if (braceInLine !== -1) {
+            const arrowPos = mScan.indexOf('=>');
+            const afterArrow = mScan.slice(arrowPos + 2);
+            const braceInAfter = afterArrow.indexOf('{');
+            if (braceInAfter !== -1 && afterArrow.slice(0, braceInAfter).trim() === '') {
               bodyBraceLineAbs = scan;
               break;
             }
+            const nextTrim = (maskedClassLines[scan - classStartIdx + 1] || '').trim();
+            if (afterArrow.trim() === '' && nextTrim.startsWith('{')) {
+              bodyBraceLineAbs = scan + 1;
+              break;
+            }
+            break;
           }
         }
         if (bodyBraceLineAbs !== -1 && bodyBraceLineAbs < classEndIdx) {
           const mEnd = Math.min(classEndIdx - 1, findBraceEndFn(lines, bodyBraceLineAbs));
           if (mEnd >= bodyBraceLineAbs && mEnd < classEndIdx) {
-            const actualStartLine = i + 1;
-            const leading = extractLeadingDoc(lines, i + 1);
+            const actualStartLine = absIdx + 1;
+            const leading = extractLeadingDoc(lines, absIdx + 1);
             const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
             const mFull = lines.slice(actualStartLine - 1, mEnd + 1).join('\n');
             const sigIdx = mFull.indexOf('=>');
-            const skeleton = sigIdx !== -1 && mEnd - i >= 3
+            const skeleton = sigIdx !== -1 && mEnd - absIdx >= 3
               ? mFull.slice(0, sigIdx + 2).trim() + ' { /* ... ' + (mEnd - bodyBraceLineAbs - 1) + ' lines folded */ }'
               : mFull;
             members.push({
@@ -2555,20 +2579,33 @@ function extractTsClassMembers(lines, classStartIdx, classEndIdx, exported, mask
               skeleton: skeleton,
               docComment
             });
-            for (let k = i; k <= mEnd; k++) {
-              for (const ch of lines[k]) {
+            // Advance depth tracking past arrow field method lines cleanly
+            for (let k = relIdx; k <= mEnd - classStartIdx && k < maskedClassLines.length; k++) {
+              for (const ch of maskedClassLines[k]) {
                 if (ch === '{') { depth++; opened = true; }
                 else if (ch === '}') depth--;
               }
             }
-            relIdx = mEnd - classStartIdx + 1;
+            relIdx = (mEnd - classStartIdx) + 1;
             continue;
           }
         }
       }
     }
 
-    for (const ch of mLine) {
+    for (let ci = 0; ci < mLine.length; ci++) {
+      const ch = mLine[ci];
+      if (!opened) {
+        const next = mLine[ci + 1];
+        const prev = mLine[ci - 1];
+        if (ch === '(') { parenDepth++; continue; }
+        if (ch === ')') { parenDepth = Math.max(0, parenDepth - 1); continue; }
+        if (ch === '[') { bracketDepth++; continue; }
+        if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); continue; }
+        if (ch === '<' && next !== '<' && next !== '=' && next !== '-') { angleDepth++; continue; }
+        if (ch === '>' && prev !== '=' && prev !== '-' && prev !== '>' && next !== '>' && next !== '=') { angleDepth = Math.max(0, angleDepth - 1); continue; }
+        if (parenDepth > 0 || bracketDepth > 0 || angleDepth > 0) continue;
+      }
       if (ch === '{') { depth++; opened = true; }
       else if (ch === '}') depth--;
     }
