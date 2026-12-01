@@ -2515,66 +2515,54 @@ function extractTsClassMembers(lines, classStartIdx, classEndIdx, exported, mask
         }
       }
 
-      // 2) Class field arrow function / function expression: 'text: TextRespond = (...) => { ... }'
-      const fieldMatch = rawLine.match(/^\s{1,8}(?:(?:public|private|protected|readonly|static|override|abstract|declare|async)\s+)*([A-Za-z_$#][A-Za-z0-9_$]*)\s*[?!]?\s*(?::[^=]*)?(?:=|$)/);
-      if (fieldMatch && !['if', 'for', 'while', 'switch', 'catch', 'return'].includes(fieldMatch[1])) {
-        const rawFieldName = fieldMatch[1].replace(/^#/, '');
+      // 2) Class field arrow function / function expression with type annotation: 'text: TextRespond = (...) => { ... }', 'execute = async (context) => { ... }'
+      // v0.5.6: Added support for modern TS/JS arrow property method extraction (hono Context.text, etc.)
+      // Uses a single unified check: has '=>' and '=' before it with 'name =' or 'name: Type =' pattern
+      const arrowFieldMatch = rawLine.match(/^\s{1,8}(?:(?:public|private|protected|readonly|static|override|abstract|declare|async)\s+)*([A-Za-z_$#][A-Za-z0-9_$]*)\s*(?::\s*[^=]+)?=\s*(?:(?:async\s+)\()?/);
+      if (arrowFieldMatch && !['if', 'for', 'while', 'switch', 'catch', 'return'].includes(arrowFieldMatch[1])) {
+        const rawFieldName = arrowFieldMatch[1].replace(/^#/, '');
         const fName = className ? (className + '.' + rawFieldName) : rawFieldName;
-        const lookSlice = maskedClassLines.slice(relIdx, Math.min(maskedClassLines.length, relIdx + 8)).join('\n');
-        const eqIdx = lookSlice.indexOf('=');
-        if (eqIdx !== -1) {
-          const afterEq = lookSlice.slice(eqIdx + 1);
-          const arrowRel = afterEq.indexOf('=>');
-          const fnMatch = afterEq.match(/\bfunction\b/);
-          const fnRel = fnMatch && fnMatch.index !== undefined ? fnMatch.index : -1;
-          const fnPosInLook = (arrowRel !== -1 && (fnRel === -1 || arrowRel < fnRel))
-            ? eqIdx + 1 + arrowRel
-            : (fnRel !== -1 ? eqIdx + 1 + fnRel : -1);
-          if (fnPosInLook !== -1) {
-            const lineOffsetToFn = lookSlice.slice(0, fnPosInLook).split('\n').length - 1;
-            const fnLineAbs = absIdx + lineOffsetToFn;
-            let bodyBraceLineAbs = -1;
-            for (let scan = fnLineAbs; scan <= Math.min(classEndIdx - 1, fnLineAbs + 5); scan++) {
-              const sMask = maskedClassLines[scan - classStartIdx] || '';
-              if (sMask.includes('{')) { bodyBraceLineAbs = scan; break; }
-              if (sMask.trim().endsWith(';')) break;
+        // Check if this contains an arrow function by looking for '=>' in nearby lines
+        let bodyBraceLineAbs = -1;
+        for (let scan = i; scan <= Math.min(classEndIdx - 1, i + 20); scan++) {
+          const sTrim = lines[scan].trim();
+          if (sTrim.includes('=>')) {
+            const braceInLine = lines[scan].indexOf('{');
+            if (braceInLine !== -1) {
+              bodyBraceLineAbs = scan;
+              break;
             }
-            const mEnd = bodyBraceLineAbs !== -1
-              ? Math.min(classEndIdx - 1, findBraceEndFn(lines, bodyBraceLineAbs))
-              : Math.min(classEndIdx - 1, findStmtEndFn(lines, absIdx, 'ts'));
-            if (mEnd >= absIdx && mEnd < classEndIdx) {
-              const mFull = lines.slice(absIdx, mEnd + 1).join('\n');
-              let mSkel = mFull;
-              if (bodyBraceLineAbs !== -1 && mEnd - absIdx >= 3) {
-                const preBodyLines = lines.slice(absIdx, bodyBraceLineAbs + 1);
-                const lastPre = preBodyLines[preBodyLines.length - 1];
-                const lastMask = maskedClassLines[bodyBraceLineAbs - classStartIdx] || '';
-                const bCol = lastMask.indexOf('{');
-                if (bCol !== -1) {
-                  preBodyLines[preBodyLines.length - 1] = lastPre.slice(0, bCol);
-                  const sigText = preBodyLines.join('\n').trim();
-                  const folded = Math.max(1, mEnd - bodyBraceLineAbs - 1);
-                  mSkel = sigText + ' { /* ... ' + folded + ' lines folded */ }';
-                }
+          }
+        }
+        if (bodyBraceLineAbs !== -1 && bodyBraceLineAbs < classEndIdx) {
+          const mEnd = Math.min(classEndIdx - 1, findBraceEndFn(lines, bodyBraceLineAbs));
+          if (mEnd >= bodyBraceLineAbs && mEnd < classEndIdx) {
+            const actualStartLine = i + 1;
+            const leading = extractLeadingDoc(lines, i + 1);
+            const docComment = actualStartLine === leading.docStartLine ? leading.doc : '';
+            const mFull = lines.slice(actualStartLine - 1, mEnd + 1).join('\n');
+            const sigIdx = mFull.indexOf('=>');
+            const skeleton = sigIdx !== -1 && mEnd - i >= 3
+              ? mFull.slice(0, sigIdx + 2).trim() + ' { /* ... ' + (mEnd - bodyBraceLineAbs - 1) + ' lines folded */ }'
+              : mFull;
+            members.push({
+              name: fName,
+              kind: 'method',
+              exported,
+              startLine: actualStartLine,
+              endLine: mEnd + 1,
+              full: mFull,
+              skeleton: skeleton,
+              docComment
+            });
+            for (let k = i; k <= mEnd; k++) {
+              for (const ch of lines[k]) {
+                if (ch === '{') { depth++; opened = true; }
+                else if (ch === '}') depth--;
               }
-              members.push({
-                name: fName,
-                kind: 'method',
-                exported,
-                startLine: absIdx + 1,
-                endLine: mEnd + 1,
-                full: mFull,
-                skeleton: mSkel
-              });
-              for (let k = relIdx; k <= mEnd - classStartIdx && k < maskedClassLines.length; k++) {
-                for (const ch of maskedClassLines[k]) {
-                  if (ch === '{') { depth++; opened = true; }
-                  else if (ch === '}') depth--;
-                }
-              }
-              relIdx = (mEnd - classStartIdx) + 1;
-              continue;
             }
+            relIdx = mEnd - classStartIdx + 1;
+            continue;
           }
         }
       }
