@@ -1,6 +1,0 @@
-{
-  "summary": "Implementation plan for ContextSlice v0.5.8 covering confirmed Web UI cleanup (removing Download GitHub Structure ZIP, gating Export PDF Brief on loaded slices), benchmark-driven token & adaptive-expansion fixes, and Web workbench performance optimizations.",
-  "updatedAt": "2026-12-01T13:45:55.677394484Z",
-  "requestFeedback": true,
-  "userFacing": true
-}
