@@ -1,0 +1,2021 @@
+<!DOCTYPE html><html lang="zh-TW"><head><meta charset="utf-8"><title>ContextSlice Benchmark 6欄全維度戰報</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; background: #f8fafc; color: #0f172a; }
+  h1 { font-size: 20px; margin-bottom: 6px; }
+  .meta { color: #475569; margin-bottom: 16px; font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08); font-size: 13px; }
+  th, td { border: 1px solid #e2e8f0; padding: 10px 12px; text-align: left; vertical-align: top; }
+  th { background: #1e293b; color: #fff; position: sticky; top: 0; }
+  tr:nth-child(even) { background: #f8fafc; }
+  .pass { color: #16a34a; font-weight: 700; } .fail { color: #dc2626; font-weight: 700; }
+  .save { color: #0284c7; font-weight: 600; }
+  .time { color: #059669; font-weight: 500; }
+  .warn { color: #7c3aed; font-weight: 700; }
+  .slow { color: #ff0000; font-weight: 900; font-size: 16px; }
+  .trow { margin-top: 4px; color: #334155; font-size: 12px; }
+  details { margin-top: 6px; } summary { cursor: pointer; color: #475569; font-size: 12px; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 6px; overflow-x: auto; max-height: 260px; font-size: 11px; white-space: pre-wrap; }
+</style></head><body>
+  <h1>ContextSlice 跨語言實戰評測總表 (含原生 Agent 與動態按需展開對比)</h1>
+  <div class="meta">總通過率：<strong>30 / 42 (71.4%)</strong> · 產生時間：2026/12/1 下午8:26:14</div>
+  <table><thead><tr><th>專案 / 查詢關鍵字</th><th>對照組：全核心目錄</th><th>原生 Agent (多輪 grep+read)</th><th>切片 32K (CLI預設)</th><th>切片 16K (MCP預設)</th><th>切片 8K (極致省量)</th><th>動態切片 + 按需展開 (8K起手)</th></tr></thead>
+  <tbody><tr><td><strong>hono</strong><br><small style="color:#64748b">text response header nosniff</small></td><td><span class="fail">❌ FAIL</span> · <b>0</b> tok<br><div class="trow"><span class="time">切 0.04s</span> + 模型 0.3s = <b>0.3s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>API error: 400 Bad Request
+{"error":{"code":400,"message":"request (125517 tokens) exceeds the available context size (65536 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":125517,"n_ctx":65536}}</pre></details></td><td><span class="fail">❌ FAIL</span> · <b>22,124</b> tok<br><div class="trow"><b>[Turns: 6 MAX_TURNS_REACHED]</b> · 總耗時 <b>9.8s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 6 MAX_TURNS_REACHED]
+Lines 700-799 of 799:
+700:   text: TextRespond = (
+701:     text: string,
+702:     arg?: ContentfulStatusCode | ResponseOrInit,
+703:     headers?: HeaderRecord
+704:   ): ReturnType&lt;TextRespond&gt; =&gt; {
+705:     return !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+706:       ? (new Response(text) as ReturnType&lt;TextRespond&gt;)
+707:       : (this.#newResponse(
+708:           text,
+709:           arg,
+710:           setDefaultContentType(TEXT_PLAIN, headers)
+711:         ) as ReturnType&lt;TextRespond&gt;)
+712:   }
+713: 
+714:   /**
+715:    * `.json()` can render JSON as `Content-Type:application/json`.
+716:    *
+717:    * @see {@link https://hono.dev/docs/api/context#json}
+718:    *
+719:    * @example
+720:    * ```ts
+721:    * app.get('/api', (c) =&gt; {
+722:    *   return c.json({ message: 'Hello!' })
+723:    * })
+724:    * ```
+725:    */
+726:   json: JSONRespond = &lt;
+727:     T extends JSONValue | {} | InvalidJSONValue,
+728:     U extends ContentfulStatusCode = ContentfulStatusCode,
+729:   &gt;(
+730:     object: T,
+731:     arg?: U | ResponseOrInit&lt;U&gt;,
+732:     headers?: HeaderRecord
+733:   ): JSONRespondReturn&lt;T, U&gt; =&gt; {
+734:     return this.#newResponse(
+735:       JSON.stringify(object),
+736:       arg,
+737:       setDefaultContentType('application/json', headers)
+738:     ) /* eslint-disable @typescript-eslint/no-explicit-any */ as any
+739:   }
+740: 
+741:   html: HTMLRespond = (
+742:     html: string | Promise&lt;string&gt;,
+743:     arg?: ContentfulStatusCode | ResponseOrInit&lt;ContentfulStatusCode&gt;,
+744:     headers?: HeaderRecord
+745:   ): Response | Promise&lt;Response&gt; =&gt; {
+746:     const res = (html: string) =&gt;
+747:       this.#newResponse(html, arg, setDefaultContentType('text/html; charset=UTF-8', headers))
+748:     return typeof html === 'object'
+749:       ? resolveCallback(html, HtmlEscapedCallbackPhase.Stringify, false, {}).then(res)
+750:       : res(html)
+751:   }
+752: 
+753:   /**
+754:    * `.redirect()` can Redirect, default status code is 302.
+755:    *
+756:    * @see {@link https://hono.dev/docs/api/context#redirect}
+757:    *
+758:    * @example
+759:    * ```ts
+760:    * app.get('/redirect', (c) =&gt; {
+761:    *   return c.redirect('/')
+762:    * })
+763:    * app.get('/redirect-permanently', (c) =&gt; {
+764:    *   return c.redirect('/', 301)
+765:    * })
+766:    * ```
+767:    */
+768:   redirect = &lt;T extends RedirectStatusCode = 302&gt;(
+769:     location: string | URL,
+770:     status?: T
+771:   ): Response & TypedResponse&lt;undefined, T, 'redirect'&gt; =&gt; {
+772:     const locationString = String(location)
+773:     this.header(
+774:       'Location',
+775:       // Multibytes should be encoded
+776:       // eslint-disable-next-line no-control-regex
+777:       !/[^\x00-\xFF]/.test(locationString) ? locationString : encodeURI(locationString)
+778:     )
+779:     return this.newResponse(null, status ?? 302) as any
+780:   }
+781: 
+782:   /**
+783:    * `.notFound()` can return the Not Found Response.
+784:    *
+785:    * @see {@link https://hono.dev/docs/api/context#notfound}
+786:    *
+787:    * @example
+788:    * ```ts
+789:    * app.get('/notfound', (c) =&gt; {
+790:    *   return c.notFound()
+791:    * })
+792:    * ```
+793:    */
+794:   notFound = (): ReturnType&lt;NotFoundHandler&gt; =&gt; {
+795:     this.#notFoundHandler ??= () =&gt; createResponseInstance()
+796:     return this.#notFoundHandler(this)
+797:   }
+798: }
+799: </pre></details></td><td><span class="pass">✅ PASS</span> · <b>12,020</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><span class="time">切 0.48s</span> + 模型 18.1s = <b>18.6s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to refactor the `text` method in Hono's Context class (src/context.ts) to ensure that even on the fast path (when no status, arg, or headers are passed), it still returns a response with `X-Content-Type-Options` set to `nosniff` and the proper plain-text content-type.
+
+Looking at the current `text` method in the context slice:
+
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  return !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+    ? (new Response(text) as ReturnType&lt;TextRespond&gt;)
+    : (this.#newResponse(
+        text,
+        arg,
+        setDefaultContentType(TEXT_PLAIN, headers)
+      ) as ReturnType&lt;TextRespond&gt;)
+}
+```
+
+The issue is that on the fast path (the first branch), it creates a raw `new Response(text)` without setting the `X-Content-Type-Options` header or ensuring the proper content-type.
+
+I need to:
+1. Use the existing `createResponseInstance` helper instead of raw `new Response()`
+2. Ensure the proper content-type is set (using `TEXT_PLAIN` constant)
+3. Add `X-Content-Type-Options: nosniff` header
+
+Looking at the codebase, I can see:
+- `TEXT_PLAIN` is defined as `'text/plain; charset=UTF-8'` (line 279)
+- `createResponseInstance` is defined at line 288-291
+- `setDefaultContentType` is defined at line 281-286
+
+Let me check what `setDefaultContentType` does:
+```typescript
+const setDefaultContentType = (contentType: string, headers?: HeaderRecord): HeaderRecord =&gt; { /* ... 4 lines folded */ }
+```
+
+I need to see the full implementation. Since it's folded, I'll need to infer its behavior from context. It likely sets the content-type header.
+
+For the fast path, I should:
+1. Create a response using `createResponseInstance`
+2. Set the content-type to `TEXT_PLAIN`
+3. Add `X-Content-Type-Options: nosniff` header
+
+Let me write the updated `text` method:
+
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  const response = createResponseInstance(text, {
+    headers: {
+      'Content-Type': TEXT_PLAIN,
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+  return response as ReturnType&lt;TextRespond&gt;
+}
+```
+
+Wait, I need to check if `createResponseInstance` accepts headers in the init parameter. Looking at the signature:
+
+```typescript
+const createResponseInstance = (
+  body?: BodyInit | null | undefined,
+  init?: globalThis.ResponseInit
+): Response =&gt; new Response(body, init)
+```
+
+Yes, it accepts `ResponseInit` which includes headers.
+
+However, I should also consider that the fast path optimization should still be maintained for performance, but with the security headers added. Let me think about this more carefully.
+
+Actually, looking at the current implementation, the fast path is:
+```typescript
+return !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+  ? (new Response(text) as ReturnType&lt;TextRespond&gt;)
+  : (this.#newResponse(
+      text,
+      arg,
+      setDefaultContentType(TEXT_PLAIN, headers)
+    ) as ReturnType&lt;TextRespond&gt;)
+```
+
+The issue is that the fast path doesn't set any headers at all. I need to modify it to always set the security headers and content-type.
+
+Let me write the updated version:
+
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  const response = createResponseInstance(text, {
+    headers: {
+      'Content-Type': TEXT_PLAIN,
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+  return response as ReturnType&lt;TextRespond&gt;
+}
+```
+
+Wait, but this removes the fast path optimization entirely. Let me think about whether we can keep some optimization while still adding the security headers.
+
+Actually, the task says "even on the fast path (when no status, arg, or headers are passed), it still returns a response
+
+</pre></details></td><td><span class="pass">✅ PASS</span> · <b>8,539</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><span class="time">切 0.48s</span> + 模型 16.7s = <b>17.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to refactor the `text` method in Hono's Context class (src/context.ts) to ensure that even on the fast path (when no status, arg, or headers are passed), it still returns a response with `X-Content-Type-Options` set to `nosniff` and the proper plain-text content-type.
+
+Looking at the current `text` method in the context slice (lines 700-712):
+
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  return !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+    ? (new Response(text) as ReturnType&lt;TextRespond&gt;)
+    : (this.#newResponse(
+        text,
+        arg,
+        setDefaultContentType(TEXT_PLAIN, headers)
+      ) as ReturnType&lt;TextRespond&gt;)
+}
+```
+
+The issue is that on the fast path (the first branch), it creates a raw `new Response(text)` without setting the `X-Content-Type-Options` header or ensuring the proper content-type.
+
+I need to:
+1. Use the existing `createResponseInstance` helper instead of raw `new Response()`
+2. Ensure the proper content-type is set (using `TEXT_PLAIN` constant)
+3. Add `X-Content-Type-Options: nosniff` header
+
+Looking at the codebase, I can see:
+- `TEXT_PLAIN` is defined at line 279: `export const TEXT_PLAIN = 'text/plain; charset=UTF-8'`
+- `createResponseInstance` is defined at lines 288-291:
+```typescript
+const createResponseInstance = (
+  body?: BodyInit | null | undefined,
+  init?: globalThis.ResponseInit
+): Response =&gt; new Response(body, init)
+```
+
+I need to modify the fast path to use `createResponseInstance` with proper headers. However, I notice that `createResponseInstance` takes `ResponseInit` which includes headers. I should construct the headers properly.
+
+
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  const headersWithContentType = setDefaultContentType(TEXT_PLAIN, headers)
+  const responseInit: ResponseInit = {
+    headers: headersWithContentType,
+  }
+  return !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+    ? (createResponseInstance(text, responseInit) as ReturnType&lt;TextRespond&gt;)
+    : (this.#newResponse(
+        text,
+        arg,
+        headersWithContentType
+      ) as ReturnType&lt;TextRespond&gt;)
+}
+```
+
+I'm realizing the fast path optimization needs careful consideration. The current logic checks multiple conditions to determine if we can use a quick response creation. I need to ensure the content-type and security headers are always applied, even when taking the fast path.
+
+The key is to always set the proper headers through `setDefaultContentType`, which handles both the content-type and potentially the `X-Content-Type-Options` header. This ensures consistent behavior across both fast and slow paths.
+
+I'll need to verify how `setDefaultContentType` currently works and whether it already includes the security header, or if I need to modify it to include `X-Content-Type-Options: nosniff`.
+
+Looking at the current implementation, the fast path bypasses `setDefaultContentType` entirely, which means it doesn't set the proper content-type or security headers. I need to ensure the fast path still calls this function to maintain consistent header handling.
+
+The key is to always use `setDefaultContentType` regardless of the optimization path, so the response always has the correct content-type and security headers applied.
+
+Looking at the code, I need to modify the `text` method to ensure the fast path also uses `createResponseInstance` with proper headers (including `X-Content-Type-Options: nosniff` and the proper content-type). The current fast path uses raw `new Response(text)` which bypasses the header handling.
+
+Here's the updated `text` method:
+
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  const headersWithContentType = setDefaultContentType(TEXT_PLAIN, headers)
+  const responseInit: ResponseInit = {
+    headers: headersWithContentType,
+  }
+  return !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+    ?</pre></details></td><td><span class="pass">✅ PASS</span> · <b>5,076</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><span class="time">切 0.48s</span> + 模型 13.1s = <b>13.6s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to refactor the `text` method in Hono's Context class. Looking at the current implementation in the context slice:
+
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  return !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+    ? (new Response(text) as ReturnType&lt;TextRespond&gt;)
+    : (this.#newResponse(
+        text,
+        arg,
+        setDefaultContentType(TEXT_PLAIN, headers)
+      ) as ReturnType&lt;TextRespond&gt;)
+}
+```
+
+The task is to:
+1. Even on the fast path (when no status, arg, or headers are passed), still return a response with `X-Content-Type-Options: nosniff` and proper plain-text content-type
+2. Reuse the file's existing internal response creation helper (`createResponseInstance`) and content-type constant (`TEXT_PLAIN`) rather than raw `new Response()`
+
+Looking at the codebase:
+- `createResponseInstance` is defined at lines 288-291
+- `TEXT_PLAIN` is defined at line 279
+- `setDefaultContentType` is defined at lines 281-286
+
+The current fast path uses `new Response(text)` directly, which doesn't set the security headers or content-type.
+
+I need to modify the fast path to use `createResponseInstance` and ensure the content-type and security headers are set.
+
+Looking at `setDefaultContentType`:
+```typescript
+const setDefaultContentType = (contentType: string, headers?: HeaderRecord): HeaderRecord =&gt; { /* ... 4 lines folded */ }
+```
+
+This function appears to set the default content type on headers.
+
+For the fast path, I should:
+1. Use `createResponseInstance` instead of `new Response()`
+
+
+2. Set the content-type to `TEXT_PLAIN`
+3. Set `X-Content-Type-Options: nosniff`
+
+I'll need to create a headers object with both the content-type and security header, then pass it to `createResponseInstance`.
+
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  const shouldUseFastPath = !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+  if (shouldUseFastPath) {
+    const responseHeaders = new Headers()
+    responseHeaders.set('Content-Type', TEXT_PLAIN)
+    responseHeaders.set('X-Content-Type-Options', 'nosniff')
+    return createResponseInstance(text, responseHeaders) as ReturnType&lt;TextRespond&gt;
+  }
+  return this.#newResponse(
+    text,
+    arg,
+    setDefaultContentType(TEXT_PLAIN, headers)
+  ) as ReturnType&lt;TextRespond&gt;
+}
+```
+
+This approach ensures the security headers are always applied, even when taking the fast path.
+
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  const shouldUseFastPath = !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+  if (shouldUseFastPath) {
+    const responseHeaders = new Headers()
+    responseHeaders.set('Content-Type', TEXT_PLAIN)
+    responseHeaders.set('X-Content-Type-Options', 'nosniff')
+    return createResponseInstance(text, responseHeaders) as ReturnType&lt;TextRespond&gt;
+  }
+  return this.#newResponse(
+    text,
+    arg,
+    setDefaultContentType(TEXT_PLAIN, headers)
+  ) as ReturnType&lt;TextRespond&gt;
+}
+```</pre></details></td><td><span class="fail">❌ FAIL</span> · <b>31,209</b> tok<br><div class="trow"><b>[Turns: 4 (Expands: 3)]</b> · 總耗時 <b>29.9s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 4 (Expands: 3)]
+```typescript
+text: TextRespond = (
+  text: string,
+  arg?: ContentfulStatusCode | ResponseOrInit,
+  headers?: HeaderRecord
+): ReturnType&lt;TextRespond&gt; =&gt; {
+  return !this.#preparedHeaders && !this.#status && !arg && !headers && !this.finalized
+    ? (this.#newResponse(text, undefined, {
+        'Content-Type': TEXT_PLAIN,
+        'X-Content-Type-Options': 'nosniff',
+      }) as ReturnType&lt;TextRespond&gt;)
+    : (this.#newResponse(
+        text,
+        arg,
+        setDefaultContentType(TEXT_PLAIN, headers)
+      ) as ReturnType&lt;TextRespond&gt;)
+}
+```</pre></details></td></tr><tr><td><strong>httpx</strong><br><small style="color:#64748b">Timeout init connect read write pool</small></td><td><span class="fail">❌ FAIL</span> · <b>0</b> tok<br><div class="trow"><span class="time">切 0.01s</span> + 模型 0.2s = <b>0.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>API error: 400 Bad Request
+{"error":{"code":400,"message":"request (71189 tokens) exceeds the available context size (65536 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":71189,"n_ctx":65536}}</pre></details></td><td><span class="pass">✅ PASS</span> · <b>5,999</b> tok<br><div class="trow"><b>[Turns: 4]</b> · 總耗時 <b>24.6s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 4]
+Here is the exact modified code for `Timeout.__init__`:
+
+```python
+    def __init__(
+        self,
+        timeout: TimeoutTypes | UnsetType = UNSET,
+        *,
+        connect: None | float | UnsetType = UNSET,
+        read: None | float | UnsetType = UNSET,
+        write: None | float | UnsetType = UNSET,
+        pool: None | float | UnsetType = UNSET,
+        strict: bool = False,
+    ) -&gt; None:
+        if isinstance(timeout, Timeout):
+            # Passed as a single explicit Timeout.
+            assert connect is UNSET
+            assert read is UNSET
+            assert write is UNSET
+            assert pool is UNSET
+            self.connect = timeout.connect  # type: typing.Optional[float]
+            self.read = timeout.read  # type: typing.Optional[float]
+            self.write = timeout.write  # type: typing.Optional[float]
+            self.pool = timeout.pool  # type: typing.Optional[float]
+        elif isinstance(timeout, tuple):
+            # Passed as a tuple.
+            self.connect = timeout[0]
+            self.read = timeout[1]
+            self.write = None if len(timeout) &lt; 3 else timeout[2]
+            self.pool = None if len(timeout) &lt; 4 else timeout[3]
+        elif not (
+            isinstance(connect, UnsetType)
+            or isinstance(read, UnsetType)
+            or isinstance(write, UnsetType)
+            or isinstance(pool, UnsetType)
+        ):
+            self.connect = connect
+            self.read = read
+            self.write = write
+            self.pool = pool
+        else:
+            if isinstance(timeout, UnsetType):
+                raise ValueError(
+                    "httpx.Timeout must either include a default, or set all "
+                    "four parameters explicitly."
+                )
+            self.connect = timeout if isinstance(connect, UnsetType) else connect
+            self.read = timeout if isinstance(read, UnsetType) else read
+            self.write = timeout if isinstance(write, UnsetType) else write
+            self.pool = timeout if isinstance(pool, UnsetType) else pool
+
+        if strict and self.connect is None and self.read is None and self.write is None and self.pool is None:
+            raise ValueError("Timeout must be set when strict=True")
+```
+
+**Changes made:**
+1. Added `strict: bool = False` as a keyword-only parameter (after `pool`)
+2. Added validation logic at the end that raises `ValueError("Timeout must be set when strict=True")` when `strict=True` and all four timeout components (`connect`, `read`, `write`, `pool`) are `None`
+
+This preserves all existing default merging and attribute assignment logic while adding the new strict validation behavior.</pre></details></td><td><span class="pass">✅ PASS</span> · <b>17,257</b> tok <span class="save">(比Agent省 -187.7%)</span><br><div class="trow"><span class="time">切 0.20s</span> + 模型 20.3s = <b>20.5s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `Timeout.__init__` method in `httpx/_config.py` to add a new keyword-only parameter `strict: bool = False`. When `strict` is True and all four timeout components (connect, read, write, pool) resolve to None, it should raise a `ValueError`.
+
+Looking at the current implementation from the context slice:
+
+```python
+def __init__(
+    self,
+    timeout: TimeoutTypes | UnsetType = UNSET,
+    *,
+    connect: None | float | UnsetType = UNSET,
+    read: None | float | UnsetType = UNSET,
+    write: None | float | UnsetType = UNSET,
+    pool: None | float | UnsetType = UNSET,
+) -&gt; None:
+    if isinstance(timeout, Timeout):
+        # Passed as a single explicit Timeout.
+        assert connect is UNSET
+        assert read is UNSET
+        assert write is UNSET
+        assert pool is UNSET
+        self.connect = timeout.connect  # type: typing.Optional[float]
+        self.read = timeout.read  # type: typing.Optional[float]
+        self.write = timeout.write  # type: typing.Optional[float]
+        self.pool = timeout.pool  # type: typing.Optional[float]
+    elif isinstance(timeout, tuple):
+        # Passed as a tuple.
+        self.connect = timeout[0]
+        self.read = timeout[1]
+        self.write = None if len(timeout) &lt; 3 else timeout[2]
+        self.pool = None if len(timeout) &lt; 4 else timeout[3]
+    elif not (
+        isinstance(connect, UnsetType)
+        or isinstance(read, UnsetType)
+        or isinstance(write, UnsetType)
+        or isinstance(pool, UnsetType)
+    ):
+        self.connect = connect
+        self.read = read
+        self.write = write
+        self.pool = pool
+    else:
+        if isinstance(timeout, UnsetType):
+            raise ValueError(
+                "httpx.Timeout must either include a default, or set all "
+                "four parameters explicitly."
+            )
+        self.connect = timeout if isinstance(connect, UnsetType) else connect
+        self.read = timeout if isinstance(read, UnsetType) else read
+        self.write = timeout if isinstance(write, UnsetType) else write
+        self.pool = timeout if isinstance(pool, UnsetType) else pool
+```
+
+I need to add the `strict` parameter and add validation logic at the end to check if all four components are None when strict is True.
+
+The key is to add the `strict` parameter after the `pool` parameter (since it's keyword-only), and then add validation logic that checks if all four timeout values are None when strict is True.
+
+I'll add the parameter to the signature and insert the validation check before the method ends, ensuring it only triggers when strict mode is enabled and all timeout values are None.
+
+```python
+    def __init__(
+        self,
+        timeout: TimeoutTypes | UnsetType = UNSET,
+        *,
+        connect: None | float | UnsetType = UNSET,
+        read: None | float | UnsetType = UNSET,
+        write: None | float | UnsetType = UNSET,
+        pool: None | float | UnsetType = UNSET,
+        strict: bool = False,
+    ) -&gt; None:
+        if isinstance(timeout, Timeout):
+            # Passed as a single explicit Timeout.
+            assert connect is UNSET
+            assert read is UNSET
+            assert write is UNSET
+            assert pool is UNSET
+            self.connect = timeout.connect  # type: typing.Optional[float]
+            self.read = timeout.read  # type: typing.Optional[float]
+            self.write = timeout.write  # type: typing.Optional[float]
+            self.pool = timeout.pool  # type: typing.Optional[float]
+        elif isinstance(timeout, tuple):
+            # Passed as a tuple.
+            self.connect = timeout[0]
+            self.read = timeout[1]
+            self.write = None if len(timeout) &lt; 3 else timeout[2]
+            self.pool = None if len(timeout) &lt; 4 else timeout[3]
+        elif not (
+            isinstance(connect, UnsetType)
+            or isinstance(read, UnsetType)
+            or isinstance(write, UnsetType)
+            or isinstance(pool, UnsetType)
+        ):
+            self.connect = connect
+            self.read = read
+            self.write = write
+            self.pool = pool
+        else:
+            if isinstance(timeout, UnsetType):
+                raise ValueError(
+                    "httpx.Timeout must either include a default, or set all "
+                    "four parameters explicitly."
+                )
+            self.connect = timeout if isinstance(connect, Un</pre></details></td><td><span class="pass">✅ PASS</span> · <b>9,424</b> tok <span class="save">(比Agent省 -57.1%)</span><br><div class="trow"><span class="time">切 0.20s</span> + 模型 17.0s = <b>17.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `Timeout.__init__` method in `httpx/_config.py` to add a new keyword-only parameter `strict: bool = False`. When `strict` is True and all four timeout components (connect, read, write, pool) resolve to None, it should raise a `ValueError`.
+
+Looking at the current implementation from the context:
+
+```python
+def __init__(
+    self,
+    timeout: TimeoutTypes | UnsetType = UNSET,
+    *,
+    connect: None | float | UnsetType = UNSET,
+    read: None | float | UnsetType = UNSET,
+    write: None | float | UnsetType = UNSET,
+    pool: None | float | UnsetType = UNSET,
+) -&gt; None:
+    if isinstance(timeout, Timeout):
+        # Passed as a single explicit Timeout.
+        assert connect is UNSET
+        assert read is UNSET
+        assert write is UNSET
+        assert pool is UNSET
+        self.connect = timeout.connect  # type: typing.Optional[float]
+        self.read = timeout.read  # type: typing.Optional[float]
+        self.write = timeout.write  # type: typing.Optional[float]
+        self.pool = timeout.pool  # type: typing.Optional[float]
+    elif isinstance(timeout, tuple):
+        # Passed as a tuple.
+        self.connect = timeout[0]
+        self.read = timeout[1]
+        self.write = None if len(timeout) &lt; 3 else timeout[2]
+        self.pool = None if len(timeout) &lt; 4 else timeout[3]
+    elif not (
+        isinstance(connect, UnsetType)
+        or isinstance(read, UnsetType)
+        or isinstance(write, UnsetType)
+        or isinstance(pool, UnsetType)
+    ):
+        self.connect = connect
+        self.read = read
+        self.write = write
+        self.pool = pool
+    else:
+        if isinstance(timeout, UnsetType):
+            raise ValueError(
+                "httpx.Timeout must either include a default, or set all "
+                "four parameters explicitly."
+            )
+        self.connect = timeout if isinstance(connect, UnsetType) else connect
+        self.read = timeout if isinstance(read, UnsetType) else read
+        self.write = timeout if isinstance(write, UnsetType) else write
+        self.pool = timeout if isinstance(pool, UnsetType) else pool
+```
+
+I need to add the `strict` parameter and add validation logic. The validation should check if `strict=True` and all four components are None, then raise a ValueError.
+
+Let me trace through the logic:
+1. When `timeout` is a `Timeout` instance, all components come from that instance
+2. When `timeout` is a tuple, components come from the tuple
+3. When individual parameters are provided (not UnsetType), they're used directly
+4. When `timeout` is provided but individual params are UnsetType, timeout is used as default for each
+5. When `timeout` is UnsetType and individual params are also UnsetType, it raises ValueError
+
+The new validation should happen after all the assignments are done, checking if `strict=True` and all four attributes are None.
+
+Let me write the modified code:
+
+```python
+def __init__(
+    self,
+    timeout: TimeoutTypes | UnsetType = UNSET,
+    *,
+    connect: None | float | UnsetType = UNSET,
+    read: None | float | UnsetType = UNSET,
+    write: None | float | UnsetType = UNSET,
+    pool: None | float | UnsetType = UNSET,
+    strict: bool = False,
+) -&gt; None:
+    if isinstance(timeout, Timeout):
+        # Passed as a single explicit Timeout.
+        assert connect is UNSET
+        assert read is UNSET
+        assert write is UNSET
+        assert pool is UNSET
+        self.connect = timeout.connect  # type: typing.Optional[float]
+        self.read = timeout.read  # type: typing.Optional[float]
+        self.write = timeout.write  # type: typing.Optional[float]
+        self.pool = timeout.pool  # type: typing.Optional[float]
+    elif isinstance(timeout, tuple):
+        # Passed as a tuple.
+        self.connect = timeout[0]
+        self.read = timeout[1]
+        self.write = None if len(timeout) &lt; 3 else timeout[2]
+        self.pool = None if len(timeout) &lt; 4 else timeout[3]
+    elif not (
+        isinstance(connect, UnsetType)
+        or isinstance(read, UnsetType)
+        or isinstance(write, UnsetType)
+        or isinstance(pool, UnsetType)
+    ):
+        self.connect = connect
+        self.read = read
+        self.write =
+
+</pre></details></td><td><span class="pass">✅ PASS</span> · <b>5,113</b> tok <span class="save">(比Agent省 14.8%)</span><br><div class="trow"><span class="time">切 0.18s</span> + 模型 15.5s = <b>15.7s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `Timeout.__init__` method in `httpx/_config.py` to add a new keyword-only parameter `strict: bool = False`. When `strict` is True and all four timeout components (connect, read, write, pool) resolve to None, it should raise a `ValueError`.
+
+Looking at the current implementation from the context slice (lines 86-130), I can see the existing logic:
+
+1. If `timeout` is a `Timeout` instance, it copies all attributes
+2. If `timeout` is a tuple, it assigns based on tuple length
+3. If any of connect/read/write/pool are not `UnsetType`, it assigns them
+4. Otherwise, it uses the `timeout` parameter as default for all
+
+I need to add the `strict` parameter and add validation logic at the end that checks if all four components are None when `strict=True`.
+
+Let me write the modified code:
+
+```python
+def __init__(
+    self,
+    timeout: TimeoutTypes | UnsetType = UNSET,
+    *,
+    connect: None | float | UnsetType = UNSET,
+    read: None | float | UnsetType = UNSET,
+    write: None | float | UnsetType = UNSET,
+    pool: None | float | UnsetType = UNSET,
+    strict: bool = False,
+) -&gt; None:
+    if isinstance(timeout, Timeout):
+        # Passed as a single explicit Timeout.
+        assert connect is UNSET
+        assert read is UNSET
+        assert write is UNSET
+        assert pool is UNSET
+        self.connect = timeout.connect  # type: typing.Optional[float]
+        self.read = timeout.read  # type: typing.Optional[float]
+        self.write = timeout.write  # type: typing.Optional[float]
+        self.pool = timeout.pool  # type: typing.Optional[float]
+    elif isinstance(timeout, tuple):
+        # Passed as a tuple.
+        self.connect = timeout[0]
+        self.read = timeout[1]
+        self.write = None if len(timeout) &lt; 3 else timeout[2]
+        self.pool = None if len(timeout) &lt; 4 else timeout[3]
+    elif not (
+        isinstance(connect, UnsetType)
+        or isinstance(read, UnsetType)
+        or isinstance(write, UnsetType)
+        or isinstance(pool, UnsetType)
+    ):
+        self.connect = connect
+        self.read = read
+        self.write = write
+        self.pool = pool
+    else:
+        if isinstance(timeout, UnsetType):
+            if strict and self.connect is None and self.read is None and self.write is None and self.pool is None:
+                raise ValueError(
+                    "httpx.Timeout must either include a default, or set all "
+                    "four parameters explicitly."
+                )
+            self.connect = timeout if isinstance(connect, UnsetType) else connect
+            self.read = timeout if isinstance(read, UnsetType) else read
+            self.write = timeout if isinstance(write, UnsetType) else write
+            self.pool = timeout if isinstance(pool, UnsetType) else pool
+```
+
+I need to add the strict validation check before the final assignments. The check should verify that when strict mode is enabled and all timeout values are None, a ValueError gets raised.
+
+Actually, I should reconsider the logic flow. The strict validation needs to happen after all the timeout values are resolved, so I can check if they're all None. Let me restructure this to ensure the validation occurs at the right point in the initialization process.
+
+The key is to check the final resolved values of connect, read, write, and pool after all the conditional logic has run. If strict mode is enabled and all four are None, then raise the error. This means the validation should come after the else block where the default timeout gets applied.
+
+I need to be careful about when to check - it should be after all the timeout values have been assigned, not before. The current structure has the validation in the wrong place. Let me reorganize so the strict check happens at the end, after all assignments are complete.
+
+Actually, looking at the original code more carefully, the error message says "httpx.Timeout must either include a default, or set all four parameters explicitly." This suggests the validation should happen when timeout is UNSET and all individual parameters are also UNSET. But with strict mode, we want to raise an error if all four end up as None.
+
+Let me trace through the logic:
+1. If timeout is a Timeout instance, all individual params are asserted UNSET, and attributes are copied
+2. If timeout is a tuple, attributes are set from tuple
+3. If any individual param is not UNSET, those are used
+4. Otherwise, timeout is used as default for all
+
+
+
+</pre></details></td><td><span class="pass">✅ PASS</span> · <b>21,153</b> tok <span class="save">(比Agent省 -252.6%)</span><br><div class="trow"><b>[Turns: 3 (Expands: 2)]</b> · 總耗時 <b>40.8s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 3 (Expands: 2)]
+```python
+def __init__(
+    self,
+    timeout: TimeoutTypes | UnsetType = UNSET,
+    *,
+    connect: None | float | UnsetType = UNSET,
+    read: None | float | UnsetType = UNSET,
+    write: None | float | UnsetType = UNSET,
+    pool: None | float | UnsetType = UNSET,
+    strict: bool = False,
+) -&gt; None:
+    if isinstance(timeout, Timeout):
+        # Passed as a single explicit Timeout.
+        assert connect is UNSET
+        assert read is UNSET
+        assert write is UNSET
+        assert pool is UNSET
+        self.connect = timeout.connect  # type: typing.Optional[float]
+        self.read = timeout.read  # type: typing.Optional[float]
+        self.write = timeout.write  # type: typing.Optional[float]
+        self.pool = timeout.pool  # type: typing.Optional[float]
+    elif isinstance(timeout, tuple):
+        # Passed as a tuple.
+        self.connect = timeout[0]
+        self.read = timeout[1]
+        self.write = None if len(timeout) &lt; 3 else timeout[2]
+        self.pool = None if len(timeout) &lt; 4 else timeout[3]
+    elif not (
+        isinstance(connect, UnsetType)
+        or isinstance(read, UnsetType)
+        or isinstance(write, UnsetType)
+        or isinstance(pool, UnsetType)
+    ):
+        self.connect = connect
+        self.read = read
+        self.write = write
+        self.pool = pool
+    else:
+        if isinstance(timeout, UnsetType):
+            raise ValueError(
+                "httpx.Timeout must either include a default, or set all "
+                "four parameters explicitly."
+            )
+        self.connect = timeout if isinstance(connect, UnsetType) else connect
+        self.read = timeout if isinstance(read, UnsetType) else read
+        self.write = timeout if isinstance(write, UnsetType) else write
+        self.pool = timeout if isinstance(pool, UnsetType) else pool
+
+    if strict and self.connect is None and self.read is None and self.write is None and self.pool is None:
+        raise ValueError("httpx.Timeout must have at least one timeout component set when strict=True")
+```</pre></details></td></tr><tr><td><strong>gin</strong><br><small style="color:#64748b">Engine Run listen address empty</small></td><td><span class="fail">❌ FAIL</span> · <b>0</b> tok<br><div class="trow"><span class="time">切 0.02s</span> + 模型 0.1s = <b>0.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>API error: 400 Bad Request
+{"error":{"code":400,"message":"request (68688 tokens) exceeds the available context size (65536 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":68688,"n_ctx":65536}}</pre></details></td><td><span class="fail">❌ FAIL</span> · <b>10,652</b> tok<br><div class="trow"><b>[Turns: 6 MAX_TURNS_REACHED]</b> · 總耗時 <b>14.4s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 6 MAX_TURNS_REACHED]
+No matches</pre></details></td><td><span class="pass">✅ PASS</span> · <b>16,959</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><span class="time">切 0.32s</span> + 模型 20.5s = <b>20.8s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to refactor the `Run` method in `gin.go` to add a check that returns an error if the resolved address is empty. I need to look at the existing `Run` method and the `resolveAddress` helper function.
+
+From the context slice, I can see:
+
+1. The `Run` method is at lines 560-583 in `gin.go`
+2. There's a `resolveAddress` function in `utils.go` at lines 148-162
+
+Let me look at the current `Run` method:
+
+```go
+func (engine *Engine) Run(addr ...string) (err error) {
+	defer func() { debugPrintError(err) }()
+
+	if engine.isUnsafeTrustedProxies() {
+		debugPrint("[WARNING] You trusted all proxies, this is NOT safe. We recommend you to set a value.\n" +
+			"Please check https://github.com/gin-gonic/gin/blob/master/docs/doc.md#dont-trust-all-proxies for details.")
+	}
+	engine.updateRouteTrees()
+	address := resolveAddress(addr)
+	debugPrint("Listening and serving HTTP on %s\n", address)
+	server := &http.Server{ // #nosec G112
+		Addr:              address,
+		Handler:           engine.Handler(),
+		ReadHeaderTimeout: engine.getReadHeaderTimeout(),
+	}
+	err = server.ListenAndServe()
+	return
+}
+```
+
+I need to add a check right after `address := resolveAddress(addr)` to check if the address is empty and return an error if it is.
+
+The `resolveAddress` function is in `utils.go` and I can see it's being called. I should check what it returns when no address is provided.
+
+Looking at the skeleton for `resolveAddress` (lines 148-162 in utils.go), it's a 13-line function that resolves the address.
+
+I need to add a check like:
+```go
+if address == "" {
+	return errors.New("empty listen address")
+}
+```
+
+But I need to make sure I'm using the correct error type. Looking at the codebase, I see `errors` is imported in `gin.go` (line 10 in the imports). Let me check the imports in `gin.go`:
+
+From the file header:
+```go
+import (
+	"fmt"
+	"html/template"
+	"net"
+	"net/http"
+	"os"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gin-gonic/gin/internal/bytesconv"
+	filesystem "github.com/gin-gonic/gin/internal/fs"
+	"github.com/gin-gonic/gin/render"
+	"github.com/quic-go/quic-go/http3"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
+)
+```
+
+I don't see `errors` imported in `gin.go`. Let me check if it's used elsewhere in the file. Looking at the `Run` method, it returns `err error` but doesn't seem to use `errors.New`.
+
+Actually, looking at the code more carefully, I should check what error type is typically used in this codebase. Let me look at other error returns in the file.
+
+Looking at `RunTLS`, `RunUnix`, `RunFd`, `RunQUIC`, `RunListener` - they all return `(err error)` but I don't see explicit error creation in the skeletons.
+
+For the error message "empty listen address", I should use `fmt.Errorf` or `errors.New`. Since `fmt` is already imported, I can use `fmt.Errorf`.
+
+Actually, looking at the imports again, I don't see `errors` imported. Let me check if I need to add it or use `fmt.Errorf`.
+
+Looking at the codebase pattern, I think I should use `fmt.Errorf` since `fmt` is already imported. Or I could use `errors.New` if I add the import.
+
+Let me check what's more consistent with the codebase. Looking at `debugPrintError`, it takes an `error` parameter. Looking at other functions that return errors...
+
+Actually, for simplicity and consistency, I'll use `fmt.Errorf` since `fmt` is already imported. But wait, I should check if there's a standard error type used in this codebase.
+
+Looking at the `Error` type in `errors.go`, it's a custom error type. But for this simple case, I think `fmt.Errorf` is appropriate.
+
+Let me write the modified code:
+
+```go
+func (engine *Engine) Run(addr ...string) (err error) {
+	defer func() { debugPrintError(err) }()
+
+	if engine.isUnsafeTrusted
+
+</pre></details></td><td><span class="pass">✅ PASS</span> · <b>9,676</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><span class="time">切 0.32s</span> + 模型 14.3s = <b>14.6s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to refactor the `Run` method in `gin.go` to add a check that returns an error if the resolved address is empty. I need to look at the existing `Run` method implementation in the codebase.
+
+From the context slice, I can see the `Run` method at lines 560-583:
+
+```go
+// Run attaches the router to a http.Server and starts listening and serving HTTP requests.
+// It is a shortcut for http.ListenAndServe(addr, router)
+// Note: this method will block the calling goroutine indefinitely unless an error happens.
+// The created http.Server is configured with a default ReadHeaderTimeout of 10 seconds
+// (configurable via Engine.ReadHeaderTimeout) to mitigate slowloris attacks.
+// For full control over timeouts, create a custom http.Server and use ServeHTTP.
+func (engine *Engine) Run(addr ...string) (err error) {
+	defer func() { debugPrintError(err) }()
+
+	if engine.isUnsafeTrustedProxies() {
+		debugPrint("[WARNING] You trusted all proxies, this is NOT safe. We recommend you to set a value.\n" +
+			"Please check https://github.com/gin-gonic/gin/blob/master/docs/doc.md#dont-trust-all-proxies for details.")
+	}
+	engine.updateRouteTrees()
+	address := resolveAddress(addr)
+	debugPrint("Listening and serving HTTP on %s\n", address)
+	server := &http.Server{ // #nosec G112
+		Addr:              address,
+		Handler:           engine.Handler(),
+		ReadHeaderTimeout: engine.getReadHeaderTimeout(),
+	}
+	err = server.ListenAndServe()
+	return
+}
+```
+
+I need to add a check after `address := resolveAddress(addr)` that returns an error if the address is empty. I should preserve the existing debug logging and handler calls.
+
+Looking at the code, I can see that `resolveAddress` is called and the result is stored in `address`. I need to add a check right after this line to return an error if `address` is empty.
+
+
+I should check what error message format is used elsewhere in the codebase to maintain consistency. Looking at the existing code, I can see the pattern for error handling. I'll add a check that returns an error with a descriptive message if the address is empty, while keeping the existing debug print statement and server configuration intact.
+
+```go
+// Run attaches the router to a http.Server and starts listening and serving HTTP requests.
+// It is a shortcut for http.ListenAndServe(addr, router)
+// Note: this method will block the calling goroutine indefinitely unless an error happens.
+// The created http.Server is configured with a default ReadHeaderTimeout of 10 seconds
+// (configurable via Engine.ReadHeaderTimeout) to mitigate slowloris attacks.
+// For full control over timeouts, create a custom http.Server and use ServeHTTP.
+func (engine *Engine) Run(addr ...string) (err error) {
+	defer func() { debugPrintError(err) }()
+
+	if engine.isUnsafeTrustedProxies() {
+		debugPrint("[WARNING] You trusted all proxies, this is NOT safe. We recommend you to set a value.\n" +
+			"Please check https://github.com/gin-gonic/gin/blob/master/docs/doc.md#dont-trust-all-proxies for details.")
+	}
+	engine.updateRouteTrees()
+	address := resolveAddress(addr)
+	if address == "" {
+		return fmt.Errorf("empty listen address")
+	}
+	debugPrint("Listening and serving HTTP on %s\n", address)
+	server := &http.Server{ // #nosec G112
+		Addr:              address,
+		Handler:           engine.Handler(),
+		ReadHeaderTimeout: engine.getReadHeaderTimeout(),
+	}
+	err = server.ListenAndServe()
+	return
+}
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>4,830</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><span class="time">切 0.31s</span> + 模型 13.0s = <b>13.3s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to refactor the `Run` method in `gin.go` to add a check that returns an error if the resolved address is empty. I need to look at the existing `Run` method implementation and the `resolveAddress` helper function.
+
+From the context slice, I can see:
+1. The `Run` method is at lines 560-583 in gin.go
+2. It calls `resolveAddress(addr)` to get the address
+3. It creates an http.Server with the address
+4. It calls `server.ListenAndServe()`
+
+I need to add a check after `resolveAddress(addr)` to see if the address is empty, and if so, return an error before creating the server.
+
+Let me look at the current implementation:
+
+```go
+func (engine *Engine) Run(addr ...string) (err error) {
+	defer func() { debugPrintError(err) }()
+
+	if engine.isUnsafeTrustedProxies() {
+		debugPrint("[WARNING] You trusted all proxies, this is NOT safe. We recommend you to set a value.\n" +
+			"Please check https://github.com/gin-gonic/gin/blob/master/docs/doc.md#dont-trust-all-proxies for details.")
+	}
+	engine.updateRouteTrees()
+	address := resolveAddress(addr)
+	debugPrint("Listening and serving HTTP on %s\n", address)
+	server := &http.Server{ // #nosec G112
+		Addr:              address,
+		Handler:           engine.Handler(),
+		ReadHeaderTimeout: engine.getReadHeaderTimeout(),
+	}
+	err = server.ListenAndServe()
+	return
+}
+```
+
+I need to add a check after `address := resolveAddress(addr)` to check if address is empty and return an error.
+
+The error message should be "empty listen address" as specified in the task.
+
+Let me write the modified code:
+
+```go
+func (engine *Engine) Run(addr ...string) (err error) {
+	defer func() { debugPrintError(err) }()
+
+	if engine.isUnsafeTrustedProxies() {
+		debugPrint("[WARNING] You trusted all proxies, this is NOT safe. We recommend you to set a value.\n" +
+			"Please check https://github.com/gin-gonic/gin/blob/master/docs/doc.md#dont-trust-all-proxies for details.")
+	}
+	engine.updateRouteTrees()
+	address := resolveAddress(addr)
+	if address == "" {
+		return fmt.Errorf("empty listen address")
+	}
+	debugPrint("Listening and serving HTTP on %s\n", address)
+	server := &http.Server{ // #nosec G112
+		Addr:              address,
+		Handler:           engine.Handler(),
+		ReadHeaderTimeout: engine.getReadHeaderTimeout(),
+	}
+	err = server.ListenAndServe()
+	return
+}
+```
+
+I'll add the error check right after resolving the address, ensuring the server doesn't start with an empty address.
+
+```go
+func (engine *Engine) Run(addr ...string) (err error) {
+	defer func() { debugPrintError(err) }()
+
+	if engine.isUnsafeTrustedProxies() {
+		debugPrint("[WARNING] You trusted all proxies, this is NOT safe. We recommend you to set a value.\n" +
+			"Please check https://github.com/gin-gonic/gin/blob/master/docs/doc.md#dont-trust-all-proxies for details.")
+	}
+	engine.updateRouteTrees()
+	address := resolveAddress(addr)
+	if address == "" {
+		return fmt.Errorf("empty listen address")
+	}
+	debugPrint("Listening and serving HTTP on %s\n", address)
+	server := &http.Server{ // #nosec G112
+		Addr:              address,
+		Handler:           engine.Handler(),
+		ReadHeaderTimeout: engine.getReadHeaderTimeout(),
+	}
+	err = server.ListenAndServe()
+	return
+}
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>11,729</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><b>[Turns: 2 (Expands: 1)]</b> · 總耗時 <b>22.1s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 2 (Expands: 1)]
+```go
+// Run attaches the router to a http.Server and starts listening and serving HTTP requests.
+// It is a shortcut for http.ListenAndServe(addr, router)
+// Note: this method will block the calling goroutine indefinitely unless an error happens.
+// The created http.Server is configured with a default ReadHeaderTimeout of 10 seconds
+// (configurable via Engine.ReadHeaderTimeout) to mitigate slowloris attacks.
+// For full control over timeouts, create a custom http.Server and use ServeHTTP.
+func (engine *Engine) Run(addr ...string) (err error) {
+	defer func() { debugPrintError(err) }()
+
+	if engine.isUnsafeTrustedProxies() {
+		debugPrint("[WARNING] You trusted all proxies, this is NOT safe. We recommend you to set a value.\n" +
+			"Please check https://github.com/gin-gonic/gin/blob/master/docs/doc.md#dont-trust-all-proxies for details.")
+	}
+	engine.updateRouteTrees()
+	address := resolveAddress(addr)
+	if address == "" {
+		return fmt.Errorf("empty listen address")
+	}
+	debugPrint("Listening and serving HTTP on %s\n", address)
+	server := &http.Server{ // #nosec G112
+		Addr:              address,
+		Handler:           engine.Handler(),
+		ReadHeaderTimeout: engine.getReadHeaderTimeout(),
+	}
+	err = server.ListenAndServe()
+	return
+}
+```</pre></details></td></tr><tr><td><strong>ripgrep</strong><br><small style="color:#64748b">SearcherBuilder binary detection default</small></td><td><span class="fail">❌ FAIL</span> · <b>0</b> tok<br><div class="trow"><span class="time">切 0.01s</span> + 模型 0.2s = <b>0.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>API error: 400 Bad Request
+{"error":{"code":400,"message":"request (115539 tokens) exceeds the available context size (65536 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":115539,"n_ctx":65536}}</pre></details></td><td><span class="fail">❌ FAIL</span> · <b>6,702</b> tok<br><div class="trow"><b>[Turns: 6 MAX_TURNS_REACHED]</b> · 總耗時 <b>7.0s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 6 MAX_TURNS_REACHED]
+searcher\src\searcher\mod.rs:301: pub struct SearcherBuilder {</pre></details></td><td><span class="pass">✅ PASS</span> · <b>12,116</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><span class="time">切 0.38s</span> + 模型 15.7s = <b>16.1s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `SearcherBuilder::build` method in `crates/searcher/src/searcher/mod.rs` to change the default behavior of binary detection. Currently, binary detection is disabled by default, but they want it to default to quitting on NUL bytes (`quit(0)`) when not explicitly configured.
+
+Looking at the code, I need to:
+1. Find the `SearcherBuilder::build` method
+2. Check how binary detection is currently handled
+3. Modify it to default to `quit(0)` when not explicitly configured
+
+From the context, I can see:
+- `BinaryDetection` is defined in `crates/searcher/src/searcher/mod.rs` (lines 34-55)
+- `SearcherBuilder::build` is at lines 311-602
+- The `BinaryDetection` enum has variants including `Quit(usize)` which represents quitting on NUL bytes
+
+Let me look at the `BinaryDetection` implementation to understand the variants:
+- From the skeleton at lines 57-118, there's an `impl BinaryDetection` block
+- From `crates/searcher/src/line_buffer.rs`, I can see `BinaryDetection` is also defined there with variants like `Eager`, `Error(usize)`, etc.
+
+Wait, I need to be careful. There are two `BinaryDetection` types:
+1. One in `crates/searcher/src/searcher/mod.rs` (lines 34-55) - this is the public API type
+2. One in `crates/searcher/src/line_buffer.rs` (lines 42-64) - this is the internal type
+
+Looking at the `SearcherBuilder::build` method (lines 311-602), I can see it creates a `Searcher` with various configurations. The binary detection configuration is stored in `self.config.binary`.
+
+From the `BinaryDetection` struct definition (lines 34-55), it wraps `line_buffer::BinaryDetection`.
+
+
+From the `impl BinaryDetection` (lines 57-118), I need to see what the default is. The default is `BinaryDetection(line_buffer::BinaryDetection::Disabled)`.
+
+To change this to default to `quit(0)`, I need to modify the `build` method to check if binary detection was explicitly configured, and if not, set it to `BinaryDetection(line_buffer::BinaryDetection::Quit(0))`.
+
+Looking at the `SearcherBuilder` struct, it has a `config: Config` field. The `Config` struct (lines 148-187) contains the binary detection setting. I need to check if there's a way to detect whether binary detection was explicitly set or if it's using the default.
+
+The `Config` struct likely has a field for binary detection. I should check if there's a flag or marker to distinguish between explicitly configured and default values. If not, I might need to add one or check the current value against the default.
+
+Looking at the `SearcherBuilder::build` method, it clones the config and then creates a searcher. The binary detection is already set in the config. I need to modify this to check if binary detection was explicitly configured, and if not, override it to `quit(0)`.
+
+The challenge is determining whether binary detection was explicitly set. One approach is to add a flag to the `Config` struct to track this, or check if the value equals the default. Since the task says to modify based on the codebase, I should look for how to detect this.
+
+Actually, looking more carefully at the task, it says "if binary detection is not explicitly configured on the builder". This suggests I need to track whether the user explicitly set it. The cleanest way would be to add a flag to `Config` to track this, or check if the value matches the default.
+
+Let me look at the `Config` struct more carefully. From the skeleton, it's 35 lines folded, so I can't see all the fields. But I can see that `SearcherBuilder` has methods like `binary_detection()` that set `self.config.binary = detection`.
+
+The simplest approach would be to:
+1. Add a flag to `Config` to track if binary detection was explicitly set
+2. Modify `binary_detection()` to set this flag
+3. Modify `build()` to check this flag and set the default if not set
+
+However, the task says "Do not invent helper functions that do not exist in the codebase." Adding a new field to `Config` might be considered inventing something new.
+
+A simpler approach would be to check if the current binary detection value equals the default, and if so, change it to `quit(0)`. But this could be problematic if someone explicitly
+
+</pre></details></td><td><span class="pass">✅ PASS</span> · <b>8,123</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><span class="time">切 0.34s</span> + 模型 16.5s = <b>16.9s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `SearcherBuilder::build` method in `crates/searcher/src/searcher/mod.rs` to change the default behavior of binary detection. Currently, if binary detection is not explicitly configured, it should default to quitting on NUL bytes (`quit(0)`) instead of disabling binary detection.
+
+Looking at the code, I need to find the `build` method in `SearcherBuilder`. From the context, I can see:
+
+```rust
+/// Build a searcher with the given matcher.
+pub fn build(&self) -&gt; Searcher {
+    let mut config = self.config.clone();
+    if config.passthru {
+        config.before_context = 0;
+        config.after_context = 0;
+    }
+
+    let mut decode_builder = DecodeReaderBytesBuilder::new();
+    decode_builder
+        .encoding(self.config.encoding.as_ref().map(|e| e.0))
+        .utf8_passthru(true)
+        .strip_bom(self.config.bom_sniffing)
+        .bom_override(true)
+        .bom_sniffing(self.config.bom_sniffing);
+
+    Searcher {
+        config,
+        decode_builder,
+        decode_buffer: RefCell::new(vec![0; 8 * (1 &lt;&lt; 10)]),
+        line_buffer: RefCell::new(self.config.line_buffer()),
+        multi_line_buffer: RefCell::new(vec![]),
+    }
+}
+```
+
+I need to check what the default value of `binary` is in the `Config` struct. Looking at the `BinaryDetection` struct definition:
+
+```rust
+pub struct BinaryDetection(line_buffer::BinaryDetection);
+```
+
+And from `line_buffer.rs`:
+```rust
+pub(crate) enum BinaryDetection { /* ... 12 lines folded */ }
+```
+
+I need to see what the default is. From the context, I can see there's a `Default` implementation for `BinaryDetection` in `line_buffer.rs` (lines 66-70).
+
+
+```rust
+impl Default for BinaryDetection { /* ... 3 lines folded */ }
+```
+
+The task is to modify `SearcherBuilder::build` so that if binary detection is not explicitly configured on the builder, it defaults to quitting on NUL bytes (`quit(0)`) instead of disabling binary detection.
+
+I need to check what the current default is and then modify the `build` method to set it to `quit(0)` if not explicitly configured.
+
+Looking at the `BinaryDetection` enum in `line_buffer.rs`, I need to see what variants it has. The context shows it's a 12-line folded enum, so I need to infer what the variants are based on the task description.
+
+The task mentions "quitting on NUL bytes (`quit(0)`)". This suggests there's a variant like `Quit(usize)` or similar where `0` means quit on NUL bytes.
+
+Since I can only use the codebase provided, I need to look at what `BinaryDetection` variants exist. From the context, I can see:
+- `BinaryDetection` is defined in `line_buffer.rs`
+- It has a `Default` implementation
+- The task says it should default to `quit(0)` if not explicitly configured
+
+Looking at the `SearcherBuilder::binary_detection` method:
+```rust
+pub fn binary_detection(
+    &mut self,
+    detection: BinaryDetection,
+) -&gt; &mut SearcherBuilder {
+    self.config.binary = detection;
+    self
+}
+```
+
+This suggests that `BinaryDetection` is a type that can be passed to configure binary detection behavior.
+
+The task is asking me to modify the `build` method to check if binary detection was explicitly configured, and if not, set it to `quit(0)`.
+
+However, I need to be careful here. The `config` is cloned from `self.config`, and I need to check if the binary detection was explicitly set. But looking at the code, there's no way to distinguish between "not set" and "set to default" without additional tracking.
+
+Actually, looking more carefully at the task, it says "if binary detection is not explicitly configured on the builder". This suggests I need to check if the user called `binary_detection()` on the builder.
+
+But there's no way to track this in the current design. The `config.binary` field would just have whatever value was set (or the default).
+
+Wait, let me re-read the task. It says "if binary detection is not explicitly configured on the builder, it defaults to quitting on NUL bytes (`quit(0)`) instead of disabling binary detection."
+
+This suggests that the current default is "disabling binary detection", and we want to change it to "quit on N
+
+</pre></details></td><td><span class="pass">✅ PASS</span> · <b>4,799</b> tok <span class="save">(Agent未通過)</span><br><div class="trow"><span class="time">切 0.34s</span> + 模型 12.4s = <b>12.8s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `SearcherBuilder::build` method in `crates/searcher/src/searcher/mod.rs` to change the default behavior for binary detection. Currently, based on the code shown, binary detection is disabled by default (the comment says "By default, binary detection is disabled").
+
+The task is to change this so that if binary detection is not explicitly configured, it defaults to `quit(0)` (quitting on NUL bytes) instead of being disabled.
+
+Looking at the code, I can see:
+1. `SearcherBuilder` has a `config` field of type `Config`
+2. `Config` has a `binary` field (set in `binary_detection` method)
+3. The `build` method creates a `Searcher` with the config
+
+I need to find where the `binary` field is defined in `Config` and understand its default value. From the code shown, I can see:
+- `binary_detection` method sets `self.config.binary = detection`
+- The comment says "By default, binary detection is disabled"
+
+Looking at the `Config` struct (lines 148-187), I need to see what the default value is for the `binary` field. Since I don't have the full `Config` struct visible, I need to infer from the context.
+
+The task says to modify `SearcherBuilder::build` so that if binary detection is not explicitly configured, it defaults to `quit(0)`. This means I need to check if the binary detection was explicitly set, and if not, set it to `BinaryDetection::quit(0)`.
+
+Looking at the `build` method (lines 311-602), I can see it creates a `Searcher` with the config. The modification should happen in the `build` method where we clone the config and potentially adjust the binary detection setting.
+
+Since I don't have the full `Config` struct definition visible, I need to work with what I can see. The `binary_detection` method shows that `self.config.binary = detection` is set. 
+
+I'll need to check if the binary detection was explicitly configured before building the searcher. If it wasn't, I'll modify the config to use `BinaryDetection::quit(0)` as the default. This requires understanding how the `Config` struct tracks whether binary detection was explicitly set.
+
+The key is to modify the `build` method to check the binary detection configuration and adjust it if needed before creating the searcher. I'll need to ensure the change is minimal and focused on the specific requirement of defaulting to `quit(0)` when not explicitly configured.
+
+```rust
+impl SearcherBuilder {
+    /// Create a new searcher builder with a default configuration.
+    pub fn new() -&gt; SearcherBuilder {
+        SearcherBuilder { config: Config::default() }
+    }
+
+    /// Build a searcher with the given matcher.
+    pub fn build(&self) -&gt; Searcher {
+        let mut config = self.config.clone();
+        if config.passthru {
+            config.before_context = 0;
+            config.after_context = 0;
+        }
+
+        // If binary detection was not explicitly configured, default to quit(0)
+        if config.binary == BinaryDetection::disabled() {
+            config.binary = BinaryDetection::quit(0);
+        }
+
+        let mut decode_builder = DecodeReaderBytesBuilder::new();
+        decode_builder
+            .encoding(self.config.encoding.as_ref().map(|e| e.0))
+            .utf8_passthru(true)
+            .strip_bom(self.config.bom_sniffing)
+            .bom_override(true)
+            .bom_sniffing(self.config.bom_sniffing);
+
+        Searcher {
+            config,
+            decode_builder,
+            decode_buffer: RefCell::new(vec![0; 8 * (1 &lt;&lt; 10)]),
+            line_buffer: RefCell::new(self.config.line_buffer()),
+            multi_line_buffer: RefCell::new(vec![]),
+        }
+    }
+```</pre></details></td><td><span class="fail">❌ FAIL</span> · <b>28,005</b> tok<br><div class="trow"><b>[Turns: 4 MAX_TURNS_REACHED]</b> · 總耗時 <b>31.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 4 MAX_TURNS_REACHED]
+&lt;expand_symbol&gt;Config&lt;/expand_symbol&gt;</pre></details></td></tr><tr><td><strong>okhttp</strong><br><small style="color:#64748b">OkHttpClient Builder connectTimeout negative</small></td><td><span class="fail">❌ FAIL</span> · <b>0</b> tok<br><div class="trow"><span class="time">切 0.02s</span> + 模型 0.2s = <b>0.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>API error: 400 Bad Request
+{"error":{"code":400,"message":"request (124789 tokens) exceeds the available context size (65536 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":124789,"n_ctx":65536}}</pre></details></td><td><span class="pass">✅ PASS</span> · <b>9,762</b> tok<br><div class="trow"><b>[Turns: 5]</b> · 總耗時 <b>14.8s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 5]
+Based on my inspection, I found the `connectTimeout(duration: Duration)` method at lines 1156-1159 in `OkHttpClient.kt`. Currently, it simply converts the Duration to milliseconds without validation. I'll add a `require` check to validate that the duration is not negative before conversion.
+
+Here's the updated method:
+
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    require(!duration.isNegative()) { "connectTimeout &lt; 0" }
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```
+
+This modification:
+1. Uses Kotlin's `require` check to validate that the duration is not negative
+2. Provides a clear error message matching the pattern used in `checkDuration`
+3. Ensures validation happens before the Duration is converted to milliseconds</pre></details></td><td><span class="pass">✅ PASS</span> · <b>19,950</b> tok <span class="save">(比Agent省 -104.4%)</span><br><div class="trow"><span class="time">切 1.53s</span> + 模型 17.2s = <b>18.7s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `connectTimeout` method in `OkHttpClient.Builder` to add validation that the duration is not negative using Kotlin's `require` check before converting to milliseconds.
+
+Looking at the codebase, I can see the `Builder.connectTimeout` methods in the skeleton:
+
+1. Lines 1140-1145: `connectTimeout(timeout: Long, unit: TimeUnit)` - converts to milliseconds
+2. Lines 1156-1159: `connectTimeout(duration: Duration)` - converts to milliseconds
+3. Lines 1168-1171: `connectTimeout(duration: KotlinDuration)` - uses `checkDuration`
+
+The task specifically asks for the `Duration` overload (lines 1156-1159) to validate that the duration is not negative using `require` before converting to milliseconds.
+
+Looking at the existing code pattern, I can see that `callTimeout` (lines 1094-1131) uses `checkDuration` for validation. However, the task specifically asks for using Kotlin's `require` check.
+
+Let me look at the current implementation:
+
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```
+
+I need to add a `require` check before the conversion. The pattern should be:
+
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    require(duration.isNegative) { "duration must be non-negative" }
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```
+
+Wait, I need to check what the actual validation should be. Looking at `checkDuration` usage in `callTimeout`, it seems like it validates the duration. But the task specifically asks for using `require` to check if the duration is not negative.
+
+Actually, looking at the Duration API, `Duration` has a `toMillis()` method that can return negative values if the duration is negative. So I should check if the duration is negative before converting.
+
+
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    require(duration.isNegative) { "duration must be non-negative" }
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```
+
+Wait, that's wrong. `isNegative` would be true if it IS negative, but I want to require it's NOT negative. Let me check the Duration API - actually Duration doesn't have an `isNegative` property. I should check if `duration.toMillis() &lt; 0` instead.
+
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    require(duration.toMillis() &gt;= 0) { "duration must be non-negative" }
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```
+
+This validates that the duration is non-negative before converting to milliseconds.
+
+Looking at the codebase, I need to modify the `connectTimeout` method that takes a `Duration` parameter in `OkHttpClient.Builder` to add a validation check using Kotlin's `require` before converting to milliseconds.
+
+Based on the skeleton showing lines 1156-1159, here is the updated method:
+
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    require(duration.toMillis() &gt;= 0) { "duration must be non-negative" }
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>9,808</b> tok <span class="save">(比Agent省 -0.5%)</span><br><div class="trow"><span class="time">切 1.41s</span> + 模型 10.2s = <b>11.6s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `connectTimeout` method in `OkHttpClient.Builder` to validate that the duration is not negative using Kotlin's `require` check before converting to milliseconds.
+
+Looking at the codebase, I can see the `Builder.connectTimeout` methods in `OkHttpClient.kt`. From the skeleton, I can see there are three overloads:
+
+1. `connectTimeout(timeout: Long, unit: TimeUnit)` - lines 1140-1145
+2. `connectTimeout(duration: Duration)` - lines 1156-1159
+3. `connectTimeout(duration: KotlinDuration)` - lines 1168-1171
+
+The task specifically asks for the `Duration` overload to validate that the duration is not negative using Kotlin's `require` check before converting to milliseconds.
+
+Looking at the current implementation from the skeleton:
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```
+
+I need to add a `require` check to ensure the duration is not negative. The `Duration` class in Kotlin has a `toMillis()` method that returns a `Long`. I should check if the duration is negative before calling `toMillis()`.
+
+Actually, looking at the `callTimeout` method which is similar:
+```kotlin
+fun callTimeout(duration: Duration) =
+  apply {
+    callTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```
+
+And the `callTimeout` with `KotlinDuration`:
+```kotlin
+fun callTimeout(duration: KotlinDuration) =
+  apply {
+    callTimeout = checkDuration("duration", duration)
+  }
+```
+
+The `checkDuration` function is imported from `okhttp3.internal.checkDuration`. However, the task specifically asks to use Kotlin's `require` check, not `checkDuration`.
+
+For the `Duration` overload, I should add a `require` check to ensure the duration is not negative. 
+
+I'll add a validation check to prevent negative durations. The `require` statement will ensure the duration is non-negative before converting to milliseconds. This prevents potential issues with negative timeout values that could cause unexpected behavior in the HTTP client.
+
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    require(duration.isNegative) == false { "connectTimeout must be non-negative" }
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>4,568</b> tok <span class="save">(比Agent省 53.2%)</span><br><div class="trow"><span class="time">切 1.36s</span> + 模型 13.8s = <b>15.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `connectTimeout` method in `OkHttpClient.Builder` to validate that the duration is not negative using Kotlin's `require` check before converting to milliseconds.
+
+Looking at the codebase, I can see the `Builder.connectTimeout` methods in `OkHttpClient.kt`:
+
+1. Lines 1140-1145: `connectTimeout(timeout: Long, unit: TimeUnit)` - uses `checkDuration`
+2. Lines 1156-1159: `connectTimeout(duration: Duration)` - converts to millis
+3. Lines 1168-1171: `connectTimeout(duration: KotlinDuration)` - uses `checkDuration`
+
+The task specifically asks for the `Duration` overload (lines 1156-1159) to validate that the duration is not negative using Kotlin's `require` check before converting to milliseconds.
+
+Currently, the code looks like:
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```
+
+I need to add a `require` check to ensure the duration is not negative. In Kotlin, `require` throws an `IllegalArgumentException` if the condition is false.
+
+The modified code should be:
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    require(duration.isNegative) { "duration must be non-negative" }
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```
+
+Wait, I need to check what the proper way to check if a Duration is negative is. Looking at the existing code, I see `checkDuration` is used in other places. Let me check what `checkDuration` does.
+
+From the context, I can see `checkDuration` is imported from `okhttp3.internal.checkDuration`. This function likely already validates the duration. However, the task specifically asks to use Kotlin's `require` check for the `Duration` overload.
+
+Looking at the existing `connectTimeout(duration: KotlinDuration)` method (lines 1168-1171), it uses `checkDuration("duration", duration)`.
+
+
+For the `Duration` overload, I should add a `require` check before the conversion. The proper way to check if a Duration is negative would be to check if it's less than zero. In Kotlin, `Duration` has a `toMillis()` method that returns a Long, and we can check if the duration is negative by checking if `duration.toMillis() &lt; 0` or using `duration.isNegative` if that property exists.
+
+Actually, looking at the existing code pattern, I should use `require(duration.toMillis() &gt;= 0)` or similar. But the task says to use Kotlin's `require` check before converting to milliseconds. So I should check the Duration itself before calling `toMillis()`.
+
+Let me check what properties Duration has. In Kotlin, Duration has `inSeconds`, `inMinutes`, `inHours`, `inDays`, `inNanos`, etc. To check if it's negative, I could check `duration.toMillis() &lt; 0` but that would be after conversion.
+
+Actually, the cleanest way would be to check if the duration is negative using `require(duration.toMillis() &gt;= 0)` or `require(!duration.isNegative)`. But since the task says "before converting to milliseconds", I should check the Duration value directly.
+
+Looking at the existing `checkDuration` function usage, it seems to handle validation. But the task specifically asks for a `require` check.
+
+I'll modify the code to add a `require` check that validates the duration is non-negative before the conversion happens.
+
+Looking at the codebase, I need to modify the `connectTimeout` method that takes a `Duration` parameter in `OkHttpClient.Builder`. Currently it directly converts to milliseconds without validation. I'll add a `require` check to validate the duration is not negative before conversion.
+
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    require(duration.toMillis() &gt;= 0) { "duration must be non-negative" }
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>18,348</b> tok <span class="save">(比Agent省 -88.0%)</span><br><div class="trow"><b>[Turns: 3 (Expands: 2)]</b> · 總耗時 <b>31.9s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 3 (Expands: 2)]
+```kotlin
+fun connectTimeout(duration: Duration) =
+  apply {
+    require(duration.toMillis() &gt;= 0) { "timeout must be non-negative" }
+    connectTimeout(duration.toMillis(), MILLISECONDS)
+  }
+```</pre></details></td></tr><tr><td><strong>redis</strong><br><small style="color:#64748b">dictCreate allocate dict null</small></td><td><span class="fail">❌ FAIL</span> · <b>0</b> tok<br><div class="trow"><span class="time">切 0.01s</span> + 模型 0.2s = <b>0.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>API error: 400 Bad Request
+{"error":{"code":400,"message":"request (116001 tokens) exceeds the available context size (65536 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":116001,"n_ctx":65536}}</pre></details></td><td><span class="pass">✅ PASS</span> · <b>4,975</b> tok<br><div class="trow"><b>[Turns: 4]</b> · 總耗時 <b>11.3s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 4]
+Based on the current implementation of `dictCreate`, I'll add the out-of-memory guard immediately after the `zmalloc` call. Here's the updated function:
+
+```c
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (d == NULL) return NULL;
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```
+
+**Changes made:**
+- Added `if (d == NULL) return NULL;` immediately after the `zmalloc` call
+- This ensures that if memory allocation fails, the function returns `NULL` safely
+- Prevents potential crashes from dereferencing a NULL pointer when calling `dictMetadata(d)` or `_dictInit(d, type)`
+- The metadata initialization and internal dict initialization are only performed if allocation succeeds</pre></details></td><td><span class="pass">✅ PASS</span> · <b>21,951</b> tok <span class="save">(比Agent省 -341.2%)</span><br><div class="trow"><span class="time">切 1.77s</span> + 模型 13.7s = <b>15.4s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `dictCreate` function in `src/dict.c` to add an out-of-memory guard. The guard should check if the pointer is NULL immediately after allocation and return NULL safely before proceeding with metadata initialization or calling `_dictInit`.
+
+Looking at the current code from the context:
+
+```c
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```
+
+The task is to add a NULL check after `zmalloc` to handle out-of-memory cases. If `zmalloc` returns NULL (which it does on allocation failure), we should return NULL immediately instead of trying to access `d` or call `_dictInit`.
+
+The modified code should be:
+
+```c
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (d == NULL) {
+        return NULL;
+    }
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```
+
+This is a simple, safe modification that follows the existing codebase patterns. The `zmalloc` function in Redis returns NULL on allocation failure, so we need to check for this before using the pointer.
+
+```c
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (d == NULL) {
+        return NULL;
+    }
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>10,982</b> tok <span class="save">(比Agent省 -120.7%)</span><br><div class="trow"><span class="time">切 2.00s</span> + 模型 10.6s = <b>12.6s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `dictCreate` function in `src/dict.c` to add an out-of-memory guard. According to the task, I need to:
+
+1. Immediately after allocating the `dict` struct
+2. Check if the pointer is NULL
+3. If NULL, return NULL safely before initializing metadata or calling the internal dict initialization routine
+
+Looking at the current `dictCreate` function from the codebase:
+
+```c
+/* Create a new hash table */
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```
+
+The modification should add a NULL check right after the `zmalloc` call. If `zmalloc` returns NULL (indicating out-of-memory), we should return NULL immediately without proceeding to the metadata initialization or `_dictInit` call.
+
+Here's the modified version:
+
+```c
+/* Create a new hash table */
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (d == NULL) {
+        return NULL;
+    }
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```
+
+This is a minimal change that adds the OOM guard as requested. I should only show the modified function.
+
+```c
+/* Create a new hash table */
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (d == NULL) {
+        return NULL;
+    }
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>5,585</b> tok <span class="save">(比Agent省 -12.3%)</span><br><div class="trow"><span class="time">切 1.71s</span> + 模型 8.2s = <b>9.9s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `dictCreate` function in `src/dict.c` to add an out-of-memory guard. The task is to check if the allocation returned NULL and return NULL safely before proceeding with metadata initialization or calling the internal dict initialization routine.
+
+Looking at the current code from the context:
+
+```c
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```
+
+I need to add a NULL check after the `zmalloc` call. If `d` is NULL (allocation failed), I should return NULL immediately without trying to access `dictMetadata(d)` or calling `_dictInit(d,type)`.
+
+The modified code should be:
+
+```c
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (d == NULL) {
+        return NULL;
+    }
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```
+
+This is a simple modification that adds the NULL check right after allocation, before any operations that would dereference the pointer.
+
+```c
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (d == NULL) {
+        return NULL;
+    }
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>5,522</b> tok <span class="save">(比Agent省 -11.0%)</span><br><div class="trow"><b>[Turns: 1 (Expands: 0)]</b> · 總耗時 <b>11.3s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 1 (Expands: 0)]
+```c
+dict *dictCreate(dictType *type)
+{
+    size_t metasize = type-&gt;dictMetadataBytes ? type-&gt;dictMetadataBytes(NULL) : 0;
+    dict *d = zmalloc(sizeof(*d)+metasize);
+    if (d == NULL) {
+        return NULL;
+    }
+    if (metasize &gt; 0) {
+        memset(dictMetadata(d), 0, metasize);
+    }
+    _dictInit(d,type);
+    return d;
+}
+```</pre></details></td></tr><tr><td><strong>llama.cpp</strong><br><small style="color:#64748b">llama_context_default_params context size 512</small></td><td><span class="fail">❌ FAIL</span> · <b>0</b> tok<br><div class="trow"><span class="time">切 0.00s</span> + 模型 0.2s = <b>0.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>API error: 400 Bad Request
+{"error":{"code":400,"message":"request (87240 tokens) exceeds the available context size (65536 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":87240,"n_ctx":65536}}</pre></details></td><td><span class="pass">✅ PASS</span> · <b>5,207</b> tok<br><div class="trow"><b>[Turns: 5]</b> · 總耗時 <b>16.9s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 5]
+Based on my inspection, I found the `llama_context_default_params()` function in `llama-context.cpp`. The function currently sets the default context size (`n_ctx`) to 512 on line 4411. Here is the updated function with `n_ctx` changed to 4096:
+
+```cpp
+llama_context_params llama_context_default_params() {
+    llama_context_params result = {
+        /*.n_ctx                       =*/ 4096,
+        /*.n_batch                     =*/ 2048,
+        /*.n_ubatch                    =*/ 512,
+        /*.n_seq_max                   =*/ 1,
+        /*.n_rs_seq                    =*/ 0,
+        /*.n_outputs_max               =*/ 0,
+        /*.n_outputs_max_per_seq       =*/ 1,
+        /*.n_threads                   =*/ GGML_DEFAULT_N_THREADS, // TODO: better default
+        /*.n_threads_batch             =*/ GGML_DEFAULT_N_THREADS,
+        /*.ctx_type                    =*/ LLAMA_CONTEXT_TYPE_DEFAULT,
+        /*.rope_scaling_type           =*/ LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED,
+        /*.pooling_type                =*/ LLAMA_POOLING_TYPE_UNSPECIFIED,
+        /*.attention_type              =*/ LLAMA_ATTENTION_TYPE_UNSPECIFIED,
+        /*.flash_attn_type             =*/ LLAMA_FLASH_ATTN_TYPE_AUTO,
+        /*.rope_freq_base              =*/ 0.0f,
+        /*.rope_freq_scale             =*/ 0.0f,
+        /*.yarn_ext_factor             =*/ -1.0f,
+        /*.yarn_attn_factor            =*/ -1.0f,
+        /*.yarn_beta_fast              =*/ -1.0f,
+        /*.yarn_beta_slow              =*/ -1.0f,
+        /*.yarn_orig_ctx               =*/ 0,
+        /*.cb_eval                     =*/ nullptr,
+        /*.cb_eval_user_data           =*/ nullptr,
+        /*.type_k                      =*/ GGML_TYPE_F16,
+        /*.type_v                      =*/ GGML_TYPE_F16,
+        /*.moe_cache_size              =*/ 0,
+        /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.abort_callback              =*/ nullptr,
+        /*.abort_callback_data         =*/ nullptr,
+        /*.embeddings                  =*/ false,
+        /*.offload_kqv                 =*/ true,
+        /*.no_perf                     =*/ true,
+        /*.op_offload                  =*/ true,
+        /*.swa_full                    =*/ true,
+        /*.kv_unified                  =*/ false,
+        /*.sampler                     =*/ nullptr,
+        /*.n_sampler                   =*/ 0,
+        /*.ctx_other                   =*/ nullptr,
+    };
+
+    return result;
+}
+```
+
+**Change made:** Line 4411 - Changed `512` to `4096` for the default context size (`n_ctx`). All other default field initializations remain unchanged.</pre></details></td><td><span class="pass">✅ PASS</span> · <b>21,717</b> tok <span class="save">(比Agent省 -317.1%)</span><br><div class="trow"><span class="time">切 1.22s</span> + 模型 17.8s = <b>19.0s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `llama_context_default_params()` function in `src/llama-context.cpp` to change the default context size (`n_ctx`) from 512 to 4096.
+
+Looking at the code snippet provided, I can see the `llama_context_default_params` function at lines 4405-4452. The current default value for `n_ctx` is 512.
+
+I need to change:
+```cpp
+/*.n_ctx                       =*/ 512,
+```
+
+to:
+```cpp
+/*.n_ctx                       =*/ 4096,
+```
+
+Let me provide the exact modified code snippet for this function.
+
+```cpp
+llama_context_params llama_context_default_params() {
+    llama_context_params result = {
+        /*.n_ctx                       =*/ 4096,
+        /*.n_batch                     =*/ 2048,
+        /*.n_ubatch                    =*/ 512,
+        /*.n_seq_max                   =*/ 1,
+        /*.n_rs_seq                    =*/ 0,
+        /*.n_outputs_max               =*/ 0,
+        /*.n_outputs_max_per_seq       =*/ 1,
+        /*.n_threads                   =*/ GGML_DEFAULT_N_THREADS, // TODO: better default
+        /*.n_threads_batch             =*/ GGML_DEFAULT_N_THREADS,
+        /*.ctx_type                    =*/ LLAMA_CONTEXT_TYPE_DEFAULT,
+        /*.rope_scaling_type           =*/ LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED,
+        /*.pooling_type                =*/ LLAMA_POOLING_TYPE_UNSPECIFIED,
+        /*.attention_type              =*/ LLAMA_ATTENTION_TYPE_UNSPECIFIED,
+        /*.flash_attn_type             =*/ LLAMA_FLASH_ATTN_TYPE_AUTO,
+        /*.rope_freq_base              =*/ 0.0f,
+        /*.rope_freq_scale             =*/ 0.0f,
+        /*.yarn_ext_factor             =*/ -1.0f,
+        /*.yarn_attn_factor            =*/ -1.0f,
+        /*.yarn_beta_fast              =*/ -1.0f,
+        /*.yarn_beta_slow              =*/ -1.0f,
+        /*.yarn_orig_ctx               =*/ 0,
+        /*.cb_eval                     =*/ nullptr,
+        /*.cb_eval_user_data           =*/ nullptr,
+        /*.type_k                      =*/ GGML_TYPE_F16,
+        /*.type_v                      =*/ GGML_TYPE_F16,
+        /*.moe_cache_size              =*/ 0,
+        /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.abort_callback              =*/ nullptr,
+        /*.abort_callback_data         =*/ nullptr,
+        /*.embeddings                  =*/ false,
+        /*.offload_kqv                 =*/ true,
+        /*.no_perf                     =*/ true,
+        /*.op_offload                  =*/ true,
+        /*.swa_full                    =*/ true,
+        /*.kv_unified                  =*/ false,
+        /*.sampler                     =*/ nullptr,
+        /*.n_sampler                   =*/ 0,
+        /*.ctx_other                   =*/ nullptr,
+    };
+
+    return result;
+}
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>10,844</b> tok <span class="save">(比Agent省 -108.3%)</span><br><div class="trow"><span class="time">切 1.00s</span> + 模型 14.0s = <b>15.0s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `llama_context_default_params()` function in `src/llama-context.cpp` to change the default context size (`n_ctx`) from 512 to 4096.
+
+Looking at the code snippet provided, I can see the `llama_context_default_params` function at lines 4405-4452. The current default value for `n_ctx` is 512.
+
+I need to change:
+```cpp
+/*.n_ctx                       =*/ 512,
+```
+
+to:
+```cpp
+/*.n_ctx                       =*/ 4096,
+```
+
+Let me provide the exact modified code snippet for this function.
+
+```cpp
+llama_context_params llama_context_default_params() {
+    llama_context_params result = {
+        /*.n_ctx                       =*/ 4096,
+        /*.n_batch                     =*/ 2048,
+        /*.n_ubatch                    =*/ 512,
+        /*.n_seq_max                   =*/ 1,
+        /*.n_rs_seq                    =*/ 0,
+        /*.n_outputs_max               =*/ 0,
+        /*.n_outputs_max_per_seq       =*/ 1,
+        /*.n_threads                   =*/ GGML_DEFAULT_N_THREADS, // TODO: better default
+        /*.n_threads_batch             =*/ GGML_DEFAULT_N_THREADS,
+        /*.ctx_type                    =*/ LLAMA_CONTEXT_TYPE_DEFAULT,
+        /*.rope_scaling_type           =*/ LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED,
+        /*.pooling_type                =*/ LLAMA_POOLING_TYPE_UNSPECIFIED,
+        /*.attention_type              =*/ LLAMA_ATTENTION_TYPE_UNSPECIFIED,
+        /*.flash_attn_type             =*/ LLAMA_FLASH_ATTN_TYPE_AUTO,
+        /*.rope_freq_base              =*/ 0.0f,
+        /*.rope_freq_scale             =*/ 0.0f,
+        /*.yarn_ext_factor             =*/ -1.0f,
+        /*.yarn_attn_factor            =*/ -1.0f,
+        /*.yarn_beta_fast              =*/ -1.0f,
+        /*.yarn_beta_slow              =*/ -1.0f,
+        /*.yarn_orig_ctx               =*/ 0,
+        /*.cb_eval                     =*/ nullptr,
+        /*.cb_eval_user_data           =*/ nullptr,
+        /*.type_k                      =*/ GGML_TYPE_F16,
+        /*.type_v                      =*/ GGML_TYPE_F16,
+        /*.moe_cache_size              =*/ 0,
+        /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.abort_callback              =*/ nullptr,
+        /*.abort_callback_data         =*/ nullptr,
+        /*.embeddings                  =*/ false,
+        /*.offload_kqv                 =*/ true,
+        /*.no_perf                     =*/ true,
+        /*.op_offload                  =*/ true,
+        /*.swa_full                    =*/ true,
+        /*.kv_unified                  =*/ false,
+        /*.sampler                     =*/ nullptr,
+        /*.n_sampler                   =*/ 0,
+        /*.ctx_other                   =*/ nullptr,
+    };
+
+    return result;
+}
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>5,566</b> tok <span class="save">(比Agent省 -6.9%)</span><br><div class="trow"><span class="time">切 0.84s</span> + 模型 12.0s = <b>12.8s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>Thinking: The user wants me to modify the `llama_context_default_params()` function in `src/llama-context.cpp` to change the default context size (`n_ctx`) from 512 to 4096.
+
+Looking at the code snippet provided, I can see the `llama_context_default_params` function at lines 4405-4452. The current value is:
+```cpp
+/*.n_ctx                       =*/ 512,
+```
+
+I need to change this to:
+```cpp
+/*.n_ctx                       =*/ 4096,
+```
+
+Let me provide the exact modified code snippet for this function.
+
+```cpp
+llama_context_params llama_context_default_params() {
+    llama_context_params result = {
+        /*.n_ctx                       =*/ 4096,
+        /*.n_batch                     =*/ 2048,
+        /*.n_ubatch                    =*/ 512,
+        /*.n_seq_max                   =*/ 1,
+        /*.n_rs_seq                    =*/ 0,
+        /*.n_outputs_max               =*/ 0,
+        /*.n_outputs_max_per_seq       =*/ 1,
+        /*.n_threads                   =*/ GGML_DEFAULT_N_THREADS, // TODO: better default
+        /*.n_threads_batch             =*/ GGML_DEFAULT_N_THREADS,
+        /*.ctx_type                    =*/ LLAMA_CONTEXT_TYPE_DEFAULT,
+        /*.rope_scaling_type           =*/ LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED,
+        /*.pooling_type                =*/ LLAMA_POOLING_TYPE_UNSPECIFIED,
+        /*.attention_type              =*/ LLAMA_ATTENTION_TYPE_UNSPECIFIED,
+        /*.flash_attn_type             =*/ LLAMA_FLASH_ATTN_TYPE_AUTO,
+        /*.rope_freq_base              =*/ 0.0f,
+        /*.rope_freq_scale             =*/ 0.0f,
+        /*.yarn_ext_factor             =*/ -1.0f,
+        /*.yarn_attn_factor            =*/ -1.0f,
+        /*.yarn_beta_fast              =*/ -1.0f,
+        /*.yarn_beta_slow              =*/ -1.0f,
+        /*.yarn_orig_ctx               =*/ 0,
+        /*.cb_eval                     =*/ nullptr,
+        /*.cb_eval_user_data           =*/ nullptr,
+        /*.type_k                      =*/ GGML_TYPE_F16,
+        /*.type_v                      =*/ GGML_TYPE_F16,
+        /*.moe_cache_size              =*/ 0,
+        /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.abort_callback              =*/ nullptr,
+        /*.abort_callback_data         =*/ nullptr,
+        /*.embeddings                  =*/ false,
+        /*.offload_kqv                 =*/ true,
+        /*.no_perf                     =*/ true,
+        /*.op_offload                  =*/ true,
+        /*.swa_full                    =*/ true,
+        /*.kv_unified                  =*/ false,
+        /*.sampler                     =*/ nullptr,
+        /*.n_sampler                   =*/ 0,
+        /*.ctx_other                   =*/ nullptr,
+    };
+
+    return result;
+}
+```</pre></details></td><td><span class="pass">✅ PASS</span> · <b>5,541</b> tok <span class="save">(比Agent省 -6.4%)</span><br><div class="trow"><b>[Turns: 1 (Expands: 0)]</b> · 總耗時 <b>29.2s</b></div>
+      <details><summary>查看生成程式碼</summary><pre>[Turns: 1 (Expands: 0)]
+```cpp
+//
+// interface implementation
+//
+
+llama_context_params llama_context_default_params() {
+    llama_context_params result = {
+        /*.n_ctx                       =*/ 4096,
+        /*.n_batch                     =*/ 2048,
+        /*.n_ubatch                    =*/ 512,
+        /*.n_seq_max                   =*/ 1,
+        /*.n_rs_seq                    =*/ 0,
+        /*.n_outputs_max               =*/ 0,
+        /*.n_outputs_max_per_seq       =*/ 1,
+        /*.n_threads                   =*/ GGML_DEFAULT_N_THREADS, // TODO: better default
+        /*.n_threads_batch             =*/ GGML_DEFAULT_N_THREADS,
+        /*.ctx_type                    =*/ LLAMA_CONTEXT_TYPE_DEFAULT,
+        /*.rope_scaling_type           =*/ LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED,
+        /*.pooling_type                =*/ LLAMA_POOLING_TYPE_UNSPECIFIED,
+        /*.attention_type              =*/ LLAMA_ATTENTION_TYPE_UNSPECIFIED,
+        /*.flash_attn_type             =*/ LLAMA_FLASH_ATTN_TYPE_AUTO,
+        /*.rope_freq_base              =*/ 0.0f,
+        /*.rope_freq_scale             =*/ 0.0f,
+        /*.yarn_ext_factor             =*/ -1.0f,
+        /*.yarn_attn_factor            =*/ -1.0f,
+        /*.yarn_beta_fast              =*/ -1.0f,
+        /*.yarn_beta_slow              =*/ -1.0f,
+        /*.yarn_orig_ctx               =*/ 0,
+        /*.cb_eval                     =*/ nullptr,
+        /*.cb_eval_user_data           =*/ nullptr,
+        /*.type_k                      =*/ GGML_TYPE_F16,
+        /*.type_v                      =*/ GGML_TYPE_F16,
+        /*.moe_cache_size              =*/ 0,
+        /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.abort_callback              =*/ nullptr,
+        /*.abort_callback_data         =*/ nullptr,
+        /*.embeddings                  =*/ false,
+        /*.offload_kqv                 =*/ true,
+        /*.no_perf                     =*/ true,
+        /*.op_offload                  =*/ true,
+        /*.swa_full                    =*/ true,
+        /*.kv_unified                  =*/ false,
+        /*.sampler                     =*/ nullptr,
+        /*.n_sampler                   =*/ 0,
+        /*.ctx_other                   =*/ nullptr,
+    };
+
+    return result;
+}
+```</pre></details></td></tr></tbody></table>
+</body></html>

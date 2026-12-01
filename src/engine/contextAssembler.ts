@@ -1284,11 +1284,15 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   const testBudgetCap = hasSourceMatches
     ? Math.min(3072, Math.floor(safeBudget * 0.2))
     : Math.floor(safeBudget * 0.65);
-  const peripheralBudgetCap =
-    safeBudget <= 16384 ? Math.floor(safeBudget * 0.25) : Math.floor(safeBudget * 0.3);
+  const peripheralBudgetCap = Math.min(
+    safeBudget <= 16384 ? Math.floor(safeBudget * 0.22) : Math.floor(safeBudget * 0.25),
+    3200,
+  );
+  const nonFocalBudgetCap = Math.max(3200, Math.min(Math.floor(safeBudget * 0.45), 7500));
   let docBudgetUsed = 0;
   let testBudgetUsed = 0;
   let peripheralBudgetUsed = 0;
+  let nonFocalBudgetUsed = 0;
 
   const fileByIdPre = new Map(activeFiles.map((f) => [f.id, f]));
   const fileHeaderTokenCache = new Map<string, number>();
@@ -1524,9 +1528,17 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
         reason = eng.reasonHopSkeleton(1);
       } else if (hop !== null && hop <= maxHops) {
         const totalSkelCost = effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost + hdrCost;
-        if (totalSkelCost <= remainingBudget && canConsumeRoleBudget(effSkelTokens) && canConsumePeripheral(effSkelTokens)) {
+        const fitsNonFocalCap =
+          focalIds.length === 0 || focalFolded || nonFocalBudgetUsed + totalSkelCost <= nonFocalBudgetCap;
+        if (
+          fitsNonFocalCap &&
+          totalSkelCost <= remainingBudget &&
+          canConsumeRoleBudget(effSkelTokens) &&
+          canConsumePeripheral(effSkelTokens)
+        ) {
           tier = 'skeleton';
           remainingBudget -= totalSkelCost;
+          nonFocalBudgetUsed += totalSkelCost;
           openedFiles.add(node.fileId);
           if (hdrCost > 0) headerChargedFileIds.add(node.fileId);
           recordRoleBudget(effSkelTokens);
@@ -1550,10 +1562,15 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
             node.lineCount <= 25)) &&
         focalIds.some((fid) => nodeById.get(fid)?.fileId === node.fileId) &&
         effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost + hdrCost <= remainingBudget &&
+        (focalIds.length === 0 ||
+          focalFolded ||
+          nonFocalBudgetUsed + effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost + hdrCost <= nonFocalBudgetCap) &&
         canConsumePeripheral(effSkelTokens)
       ) {
+        const sameFileCost = effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost + hdrCost;
         tier = 'skeleton';
-        remainingBudget -= effSkelTokens + BLOCK_WRAPPER_RESERVE + openCost + hdrCost;
+        remainingBudget -= sameFileCost;
+        nonFocalBudgetUsed += sameFileCost;
         openedFiles.add(node.fileId);
         if (hdrCost > 0) headerChargedFileIds.add(node.fileId);
         recordPeripheral(effSkelTokens);
@@ -1649,7 +1666,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     const effRaw = getEffectiveRawTokens(plan.node);
     const delta = Math.max(0, effRaw - plan.injectedTokens);
     if (!hasManualOverride && delta > remainingBudget) continue;
+    if (!hasManualOverride && focalIds.length > 0 && !focalFolded && nonFocalBudgetUsed + delta > nonFocalBudgetCap) continue;
     remainingBudget = Math.max(0, remainingBudget - delta);
+    nonFocalBudgetUsed += delta;
     plan.tier = 'full';
     plan.injectedTokens = effRaw;
     plan.autoExpanded = true;
@@ -1995,7 +2014,11 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   }
 
   let keptMapBlocks = [...mapBlocks];
-  let coverageLimit = (budgetTokens > 0 && budgetTokens <= 4500) ? 6 : 12;
+  const isFocalComplete = focalIds.length > 0 && !focalFolded;
+  const focalCompleteAttr = isFocalComplete ? ' focal_complete="true"' : '';
+  let coverageLimit = focalFolded
+    ? (budgetTokens > 0 && budgetTokens <= 4500 ? 6 : 8)
+    : (budgetTokens > 0 && budgetTokens <= 4500 ? 4 : 6);
   const buildDependencyCoverage = (limit: number): AstSymbolNode[] => {
     if (limit <= 0) return [];
     const renderedFullIds = new Set<string>();
@@ -2029,9 +2052,13 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       const calleeHop = calleeHopMap.get(n.id);
       const isSkel = renderedSkelIds.has(n.id);
       if (hop === undefined && calleeHop === undefined && !isSkel && p.relevanceScore <= 0) continue;
-      seenKeys.add(k);
       const isGiantClass = n.kind === 'class' && n.lineCount > 50;
       const inFocalFile = focalFileIds.has(n.fileId);
+      if (isFocalComplete) {
+        if (!(calleeHop === 1 || calleeHop === 2 || hop === 1 || (inFocalFile && isSkel))) continue;
+        if (n.lineCount < 6) continue;
+      }
+      seenKeys.add(k);
       const tierPri =
         (calleeHop === 1 && inFocalFile) ? 0 :
         (calleeHop === 2 && inFocalFile) ? 1 :
@@ -2065,7 +2092,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   const renderPacket = (withNoticePlaceholder: boolean): string => {
     const packetSections: string[] = [];
     packetSections.push(
-      `<context_slice mode="progressive-structural-slice" version="${APP_VERSION.replace(/^v/, '')}"${excludedAttr} budget="${budgetTokens}" intent="${intent}">`,
+      `<context_slice mode="progressive-structural-slice" version="${APP_VERSION.replace(/^v/, '')}"${excludedAttr} budget="${budgetTokens}"${focalCompleteAttr} intent="${intent}">`,
     );
     if (withNoticePlaceholder) {
       const notice = formatBudgetNotice('__USED_VAL__', budgetTokens, focalRequiredTokens, recommendedBudget);

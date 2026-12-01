@@ -3614,15 +3614,23 @@ function assembleContextSliceXml(opts) {
   let docBudgetUsed = 0;
   let testBudgetUsed = 0;
   let peripheralBudgetUsed = 0;
+  let nonFocalBudgetUsed = 0;
+  let autoExpandTokensUsed = 0;
   const docBudgetCap = (intent === 'text' && !roleIntents.wantsTests)
     ? Math.floor(safeBudget * 0.7)
     : hasSourceMatches
       ? Math.min(2048, Math.floor(safeBudget * 0.12))
       : Math.min(6144, Math.floor(safeBudget * 0.5));
   const testBudgetCap = hasSourceMatches ? Math.min(3072, Math.floor(safeBudget * 0.2)) : Math.floor(safeBudget * 0.65);
-  const peripheralBudgetCap = safeBudget <= 16384 ? Math.floor(safeBudget * 0.25) : Math.floor(safeBudget * 0.3);
+  const peripheralBudgetCap = Math.min(safeBudget <= 16384 ? Math.floor(safeBudget * 0.22) : Math.floor(safeBudget * 0.25), 3200);
+  const nonFocalBudgetCap = Math.max(3200, Math.min(Math.floor(safeBudget * 0.45), 7500));
+  const nonFocalAutoExpandCap = Math.max(1200, Math.min(Math.floor(safeBudget * 0.28), 3500));
   const dirBudgetUsed = {};
   const maxDirBudget = safeBudget * 0.72;
+  let topFocalScore = 0;
+  for (const fi of focalSet) {
+    if (scored[fi] && scored[fi].score > topFocalScore) topFocalScore = scored[fi].score;
+  }
 
   const includedIds = new Set();
   const includedFiles = [];
@@ -3783,16 +3791,25 @@ function assembleContextSliceXml(opts) {
     } else {
       const totalSkelCost = item.skelTk + BLOCK_WRAPPER_RESERVE + openCost + hdrCost;
       const fitsPeripheral = !peripheral || (peripheralBudgetUsed + totalSkelCost <= peripheralBudgetCap);
+      const isFocalCompleteNow = focalSet.size > 0 && !focalFolded;
+      const fitsNonFocalCap = !isFocalCompleteNow || (nonFocalBudgetUsed + totalSkelCost <= nonFocalBudgetCap);
       if (
         fitsPeripheral &&
+        fitsNonFocalCap &&
         totalSkelCost <= remaining &&
         (curDir + item.skelTk <= maxDirBudget || item.role === 'source') &&
         canUseRoleBudget(item.role, item.skelTk)
       ) {
         const sameFileConst = item.kind === 'const' && (item.exported || /^[A-Z][A-Z0-9_]+$/.test(item.name)) && item.lineCount <= 25 && focalFiles.has(item.filePath);
-        const linked = (hop !== undefined && hop <= maxHops) || item.score > 0 || sameFileConst;
+        const hasStrongScore = focalSet.size === 0
+          ? item.score > 0
+          : intent === 'symbol'
+            ? ((focalFiles.has(item.filePath) && item.score > 0) || (item.role === 'source' && item.matchedTerms >= minDirectTerms && item.score >= Math.max(12, topFocalScore * 0.25)))
+            : item.score >= Math.max(6, topFocalScore * 0.2);
+        const linked = (hop !== undefined && hop <= maxHops) || hasStrongScore || sameFileConst;
         if (linked) {
           remaining -= totalSkelCost;
+          nonFocalBudgetUsed += totalSkelCost;
           openedFiles.add(item.filePath);
           if (hdrCost > 0) headerChargedFiles.add(item.filePath);
           if (peripheral) peripheralBudgetUsed += totalSkelCost;
@@ -3822,10 +3839,13 @@ function assembleContextSliceXml(opts) {
     for (const cand of skelCandidates) {
       const it = cand.item;
       const delta = Math.max(0, it.rawTk - it.skelTk);
-      const isComplexCluster = (cand.hop === 1 || it.matchedTerms >= minDirectTerms || it.score > 0) && (it.lineCount >= 16 || delta >= 45);
+      const isComplexCluster = (cand.hop === 1 || it.matchedTerms >= minDirectTerms || (focalSet.size > 0 ? it.score >= topFocalScore * 0.35 : it.score > 0)) && (it.lineCount >= 16 || delta >= 45);
       const canExpandClass = it.kind !== 'class' || (!it.filePath.endsWith('.py') && it.lineCount <= 80);
-      if (!it.isDataOrLock && canExpandClass && isComplexCluster && autoExpandedNames.length < 4 && delta <= remaining) {
+      const fitsNonFocalExpand = (focalSet.size === 0 || focalFolded || nonFocalBudgetUsed + delta <= nonFocalBudgetCap) && (autoExpandTokensUsed + delta <= nonFocalAutoExpandCap);
+      if (!it.isDataOrLock && canExpandClass && isComplexCluster && autoExpandedNames.length < 4 && delta <= remaining && fitsNonFocalExpand) {
         remaining -= delta;
+        nonFocalBudgetUsed += delta;
+        autoExpandTokensUsed += delta;
         autoExpandedNames.push(it.name);
         if (cand.win) {
           for (const r of cand.win.ranges) {
@@ -4055,10 +4075,19 @@ function assembleContextSliceXml(opts) {
     renderFiles.push({ fp, totalLines, hdr, ftr, blocks: blkList });
   }
 
+  const isFocalComplete = focalSet.size > 0 && !focalFolded;
+  const focalCompleteAttr = isFocalComplete ? ' focal_complete="true"' : '';
   let keptOmitted = candidateItems
-    .filter((it) => it.score > 0 && !includedIds.has(it.filePath + ':' + it.startLine) && !stubDemotedByFile.has(it.filePath))
-    .slice(0, 3);
-  let coverageLimit = (budget > 0 && budget <= 4500) ? 6 : 12;
+    .filter((it) =>
+      it.score >= Math.max(10, topFocalScore * 0.28) &&
+      (intent !== 'symbol' || it.role === 'source') &&
+      !includedIds.has(it.filePath + ':' + it.startLine) &&
+      !stubDemotedByFile.has(it.filePath)
+    )
+    .slice(0, isFocalComplete ? 2 : 3);
+  let coverageLimit = focalFolded
+    ? (budget > 0 && budget <= 4500 ? 6 : 8)
+    : (budget > 0 && budget <= 4500 ? 4 : 6);
   const buildDependencyCoverage = (limit) => {
     if (limit <= 0) return [];
     const renderedFullKeys = new Set();
@@ -4084,9 +4113,13 @@ function assembleContextSliceXml(opts) {
       const calleeHop = calleeHopDistances.get(i);
       const isSkel = renderedSkelKeys.has(k);
       if (hop === undefined && calleeHop === undefined && !isSkel && b.score <= 0) continue;
-      seenKeys.add(k);
       const isGiantClass = b.kind === 'class' && b.lineCount > 50;
       const inFocalFile = focalFiles.has(b.filePath);
+      if (isFocalComplete) {
+        if (!(calleeHop === 1 || calleeHop === 2 || hop === 1 || (inFocalFile && isSkel))) continue;
+        if (b.lineCount < 6) continue;
+      }
+      seenKeys.add(k);
       const tierPri =
         (calleeHop === 1 && inFocalFile) ? 0 :
         (calleeHop === 2 && inFocalFile) ? 1 :
@@ -4117,7 +4150,7 @@ function assembleContextSliceXml(opts) {
 
   const renderPacket = (withNotice) => {
     const out = [
-      '<context_slice mode="progressive-structural-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="__USED__"' + expandAttr + ' intent="' + intent + '">'
+      '<context_slice mode="progressive-structural-slice" root="' + escapeXmlAttr(rootAttr) + '" version="' + version + '"' + (subPathTag || '') + excludedAttr + ' budget="' + budget + '" used="__USED__"' + focalCompleteAttr + expandAttr + ' intent="' + intent + '">'
     ];
     if (withNotice) {
       const notice = formatBudgetNotice('__USED_VAL__', budget, focalRequiredTokens, recommendedBudget);
@@ -4319,7 +4352,7 @@ function assembleContextSliceXml(opts) {
 
 export function generateCliScript(config: Partial<GeneratorConfig> = {}): string {
   const safeQuery = (config.query || '').replace(/"/g, '\\"');
-  const budgetTokens = config.budgetTokens || 32768;
+  const budgetTokens = config.budgetTokens || 16384;
   const maxHops = config.maxHops || 2;
   return `#!/usr/bin/env node
 /**
@@ -4586,7 +4619,7 @@ export function generateZeroMcpDesktopConfig(config: Partial<GeneratorConfig> = 
   watchCommand: string;
 } {
   const safeQuery = config.query || 'active task';
-  const budgetTokens = config.budgetTokens || 32768;
+  const budgetTokens = config.budgetTokens || 16384;
   const toolDir = normalizeToolDir(config.toolDir);
   const cliPath = `${toolDir}/ctxslice.mjs`;
   const microRule = `# Global Rule (AGENTS.md / CLAUDE.md):
@@ -4643,7 +4676,7 @@ ${SHARED_SLICER_HELPERS_SOURCE}
 
 const TOOL_DEF = {
   name: 'get_context_slice',
-  description: 'PRIMARY code-reading tool (${APP_VERSION}) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, Parameter Validation, and Dual-State File Tree.',
+  description: 'PRIMARY code-reading tool (${APP_VERSION}) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, and Dual-State File Tree. When focal_complete="true" and needed symbols are already shown in <focal>, answer directly without unnecessary expand_skeleton_cluster calls.',
   annotations: { readOnlyHint: true },
   _meta: { 'anthropic/maxResultSizeChars': 200000 },
   inputSchema: {
@@ -4663,7 +4696,7 @@ const TOOL_DEF = {
 
 const EXPAND_TOOL_DEF = {
   name: 'expand_skeleton_cluster',
-  description: 'Skeleton Expansion MCP tool to expand folded high-complexity symbol clusters (definition-first).',
+  description: 'Skeleton Expansion MCP tool to expand specific folded dependencies once (definition-first, prefer exact symbol names from [FOLDED]). Do not repeat identical expand calls when a <note> states all matches are expanded or no additional matches remain.',
   annotations: { readOnlyHint: true },
   _meta: { 'anthropic/maxResultSizeChars': 200000 },
   inputSchema: {
@@ -5392,7 +5425,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
       }
     }
 
-    const activePool = [];
+    const rawActivePool = [];
     const demotedFencedEntries = [];
     for (const m of rawPool) {
       if (m.strength === 'fenced' && m.matchedTokens.every((tok) => parsedMatchedTokens.has(tok))) {
@@ -5402,16 +5435,36 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
       if (m.strength === 'parsed' && m.rolePri !== 0 && m.matchedTokens.every((tok) => sourceRoleMatchedTokens.has(tok))) {
         continue;
       }
-      activePool.push(m);
+      const k = String(m.b.kind || '').toLowerCase();
+      const kindPri =
+        (k === 'struct' || k === 'class' || k === 'enum' || k === 'trait' || k === 'interface' || k === 'type' || k === 'function' || k === 'method')
+          ? 0
+          : (k === 'const' || k === 'impl')
+            ? 1
+            : 2;
+      const bShortLower = String(m.b.name || '').toLowerCase().split(/[.:]/).pop() || '';
+      const exactPrimaryName = wantedLower.includes(String(m.b.name || '').toLowerCase()) || wantedLower.includes(bShortLower) ? 0 : 1;
+      rawActivePool.push({ ...m, kindPri, exactPrimaryName });
     }
 
-    activePool.sort((a, b) =>
+    rawActivePool.sort((a, b) =>
       (a.strength === b.strength ? 0 : a.strength === 'parsed' ? -1 : 1) ||
       (a.fullDottedHit === b.fullDottedHit ? 0 : a.fullDottedHit ? -1 : 1) ||
       (a.exactCase === b.exactCase ? 0 : a.exactCase ? -1 : 1) ||
+      (a.exactPrimaryName - b.exactPrimaryName) ||
+      (a.kindPri - b.kindPri) ||
       a.rolePri - b.rolePri ||
       a.b.startLine - b.b.startLine
     );
+
+    const activePool = [];
+    const seenLocationKeys = new Set();
+    for (const entry of rawActivePool) {
+      const locKey = entry.b.rel + ':' + entry.b.startLine;
+      if (seenLocationKeys.has(locKey)) continue;
+      seenLocationKeys.add(locKey);
+      activePool.push(entry);
+    }
 
     const safeBudget = Math.max(0, Math.floor(effectiveBudget * 0.98));
     const FILE_WRAPPER_RESERVE = 20;
@@ -5424,6 +5477,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
     const fullStart1EndLine = new Map();
     const coveredRangesByFile = new Map();
     let expandedCount = 0;
+    let truncatedByBudget = false;
     for (const entry of activePool) {
       const b = entry.b;
       const isDataOrLock = isPureDataOrLockFile(b.rel);
@@ -5462,6 +5516,8 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
         if (b.startLine === 1) {
           fullStart1EndLine.set(b.rel, Math.max(fullStart1EndLine.get(b.rel) || 0, b.endLine));
         }
+      } else {
+        truncatedByBudget = true;
       }
     }
 
@@ -5524,6 +5580,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
       renderFiles.push({ rel, totalLines, hdr: null, items: [], fileDemoted: demotedBlocks, ftr: null, stubOnly: true });
     }
 
+    let includeExpansionNote = true;
     const renderExpandPacket = () => {
       const sections = [];
       let curExpanded = 0;
@@ -5571,6 +5628,13 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
         }
         sections.push('  </file>');
       }
+      if (curExpanded === 0) {
+        sections.unshift(\`  <note>No additional unexpanded matches found for [\${escapeXmlText(wantedRaw.join(', '))}]. Do NOT repeat this expand_skeleton_cluster call; proceed with the symbols already provided.</note>\`);
+      } else if (includeExpansionNote && truncatedByBudget) {
+        sections.push(\`  <note>Partial expansion: returned \${curExpanded} highest-priority definitions within budget (\${effectiveBudget} tk). Remaining lower-priority matches were omitted; do not repeat this expand call.</note>\`);
+      } else if (includeExpansionNote) {
+        sections.push(\`  <note>Expanded all \${curExpanded} matching definitions. Do not repeat expand_skeleton_cluster for these symbols.</note>\`);
+      }
       return \`<skeleton_expansion version="${SCRIPT_VERSION}" root="\${escapeXmlAttr(root)}" subPath="\${escapeXmlAttr(subPath || '')}"\${excludedAttr} expanded="\${curExpanded}" used="0">\\n\${sections.join('\\n')}\\n</skeleton_expansion>\`;
     };
 
@@ -5580,8 +5644,14 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
     while (((effectiveBudget > 0 && finalUsed > effectiveBudget) || draftXml.length > MAX_INLINE_CHARS) && guard < 80) {
       guard++;
       let trimmed = false;
-      for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
-        if (renderFiles[fi].ftr) { renderFiles[fi].ftr = null; trimmed = true; }
+      if (includeExpansionNote && expandedCount > 0) {
+        includeExpansionNote = false;
+        trimmed = true;
+      }
+      if (!trimmed) {
+        for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {
+          if (renderFiles[fi].ftr) { renderFiles[fi].ftr = null; trimmed = true; }
+        }
       }
       if (!trimmed) {
         for (let fi = renderFiles.length - 1; fi >= 0 && !trimmed; fi--) {

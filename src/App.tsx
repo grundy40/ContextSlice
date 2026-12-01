@@ -95,10 +95,11 @@ function AppContent() {
   });
 
   const [query, setQuery] = useState<string>('');
+  const [debouncedQuery, setDebouncedQuery] = useState<string>('');
   const [budgetTokens, setBudgetTokens] = useState<number>(
     typeof savedPrefs.budgetTokens === 'number' && savedPrefs.budgetTokens > 0
       ? savedPrefs.budgetTokens
-      : 32768,
+      : 10240,
   );
   const [maxHops, setMaxHops] = useState<1 | 2>(savedPrefs.maxHops === 2 ? 2 : 1);
   const [proactiveDiscovery, setProactiveDiscovery] = useState<boolean>(
@@ -156,6 +157,18 @@ function AppContent() {
     }
   }, [budgetTokens, maxHops, proactiveDiscovery, outputTarget, toolDir, promptTemplate, projectTags]);
 
+  // Debounce live search query so typing does not re-parse large workspaces on every keystroke
+  useEffect(() => {
+    if (query.trim() === '') {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [query]);
+
   // Persist last 10 session snapshots across reloads
   useEffect(() => {
     try {
@@ -198,22 +211,22 @@ function AppContent() {
       parsedFileCacheRef.current.clear();
       cacheEpochRef.current = { files: customFiles, rev: workspaceRevision };
     }
-    const trimmed = query.trim();
+    const trimmed = debouncedQuery.trim();
     return parseWorkspaceFiles(customFiles, {
       ...(trimmed ? { query: trimmed, singleFileOutline: customFiles.length === 1 } : {}),
       parsedFileCache: parsedFileCacheRef.current,
     });
-  }, [customFiles, workspaceRevision, query]);
+  }, [customFiles, workspaceRevision, debouncedQuery]);
 
   const contextKey = useMemo(
     () =>
-      `custom|${locale}|r${workspaceRevision}|${workspace.files.length}:${workspace.nodes.length}|${query}|${budgetTokens}|${maxHops}|${pinnedFocalIds.join(',')}|${JSON.stringify(overrides)}`,
+      `custom|${locale}|r${workspaceRevision}|${workspace.files.length}:${workspace.nodes.length}|${debouncedQuery}|${budgetTokens}|${maxHops}|${pinnedFocalIds.join(',')}|${JSON.stringify(overrides)}`,
     [
       locale,
       workspaceRevision,
       workspace.files.length,
       workspace.nodes.length,
-      query,
+      debouncedQuery,
       budgetTokens,
       maxHops,
       pinnedFocalIds,
@@ -238,7 +251,7 @@ function AppContent() {
     () =>
       assembleDynamicContext({
         workspace,
-        query,
+        query: debouncedQuery,
         pinnedFocalIds,
         overrides,
         budgetTokens,
@@ -250,7 +263,7 @@ function AppContent() {
       }),
     [
       workspace,
-      query,
+      debouncedQuery,
       pinnedFocalIds,
       overrides,
       budgetTokens,
@@ -308,7 +321,7 @@ function AppContent() {
     if (workspace.files.length === 0) return;
     if (proactiveDiscovery && proactiveState.contextKey !== contextKey) return;
     const stateId = `${contextKey}|${proactiveDiscovery ? 'p1' : 'p0'}`;
-    const baseSummary = query.trim() || `${activeProjectLabel} (${maxHops}-Hop)`;
+    const baseSummary = debouncedQuery.trim() || `${activeProjectLabel} (${maxHops}-Hop)`;
     const labelSummary = activeProjectTag?.label
       ? `[${activeProjectTag.label}] ${baseSummary}`
       : baseSummary;
@@ -357,7 +370,7 @@ function AppContent() {
     activeProjectLabel,
     activeProjectTag?.label,
     maxHops,
-    query,
+    debouncedQuery,
     assembly.totalInjectedTokens,
     assembly.budgetTokens,
     assembly.budgetUtilizationPercent,
@@ -386,6 +399,7 @@ function AppContent() {
     setSelectedNodeId(null);
     setFocusRequest(null);
     setQuery('');
+    setDebouncedQuery('');
   };
 
   const handleRescanFolder = async () => {
@@ -445,9 +459,10 @@ function AppContent() {
     }
   };
 
-  const handleAutoFocusByQuery = () => {
+  const handleAutoFocusByQuery = (immediateQuery?: string) => {
     setPinnedFocalIds([]);
     setSelectedNodeId(null);
+    setDebouncedQuery(immediateQuery !== undefined ? immediateQuery : query);
   };
 
   const handleToggleFocal = (nodeId: string) => {
@@ -758,7 +773,7 @@ function AppContent() {
           <SavingsDashboardView
             assembly={assembly}
             workspace={workspace}
-            currentQuery={query}
+            currentQuery={debouncedQuery}
             maxHops={maxHops}
             autoExpandClusters={proactiveDiscovery}
             sessionHistory={sessionHistory}
@@ -783,7 +798,8 @@ function AppContent() {
           assembly={assembly}
           edges={workspace.edges}
           projectLabel={activeProjectLabel}
-          query={query}
+          hasLoadedProject={workspace.files.length > 0}
+          query={debouncedQuery}
           maxHops={maxHops}
           activeTarget={outputTarget}
           onChangeTarget={setOutputTarget}

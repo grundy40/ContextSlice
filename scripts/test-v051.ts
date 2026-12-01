@@ -18,6 +18,8 @@ import {
 } from '../src/engine/scoringUtils';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+const EXPECTED_VERSION = APP_VERSION.replace(/^v/, '');
+const EXPECTED_VERSION_RE = new RegExp(`version="${EXPECTED_VERSION.replace(/\./g, '\\.')}"`);
 const CLI_BIN = path.join(ROOT_DIR, 'packages', 'cli', 'bin', 'ctxslice.mjs');
 const MCP_BIN = path.join(ROOT_DIR, 'packages', 'cli', 'bin', 'ctxslice-mcp.mjs');
 
@@ -204,7 +206,7 @@ test('Ranking precision: login.ts / handleLogin outranks stuffed appleAssetCatal
   const tmpDir = createTempRepo(repoFiles);
   try {
     const cliOut = runCli(['login', '--root', tmpDir, '--budget', '6000']);
-    assert.match(cliOut, /<context_slice[^>]*version="0\.5\.2"/);
+    assert.match(cliOut, new RegExp(`<context_slice[^>]*version="${EXPECTED_VERSION.replace(/\./g, '\\.')}"`));
     assert.match(extractFileXml(cliOut, 'src/auth/login.ts'), /<focal symbol="login"/);
     assert.doesNotMatch(extractFileXml(cliOut, 'src/catalog/appleAssetCatalog.ts'), /<focal/);
 
@@ -223,9 +225,9 @@ test('Ranking precision: login.ts / handleLogin outranks stuffed appleAssetCatal
         },
       },
     ]);
-    assert.equal(responses[0].result.serverInfo.version, '0.5.2');
+    assert.equal(responses[0].result.serverInfo.version, EXPECTED_VERSION);
     const mcpXml: string = responses[1].result.content[0].text;
-    assert.match(mcpXml, /<context_slice[^>]*version="0\.5\.2"/);
+    assert.match(mcpXml, new RegExp(`<context_slice[^>]*version="${EXPECTED_VERSION.replace(/\./g, '\\.')}"`));
     assert.match(extractFileXml(mcpXml, 'src/auth/login.ts'), /<focal symbol="login"/);
     assert.doesNotMatch(extractFileXml(mcpXml, 'src/catalog/appleAssetCatalog.ts'), /<focal/);
   } finally {
@@ -328,7 +330,7 @@ test('Two-stage plaintext prefilter skips unrelated AST parsing, preserves 1-hop
   try {
     const cliZero = runCli(['zzzUnmatchedQux999', '--root', tmpDir, '--budget', '4000']);
     assert.match(cliZero, /mode="file_tree_zero_matches"/);
-    assert.match(cliZero, /version="0\.5\.2"/);
+    assert.match(cliZero, EXPECTED_VERSION_RE);
 
     const responses = await callMcpSession([
       {
@@ -342,7 +344,7 @@ test('Two-stage plaintext prefilter skips unrelated AST parsing, preserves 1-hop
     ]);
     const mcpXml: string = responses[0].result.content[0].text;
     assert.match(mcpXml, /mode="file_tree_zero_matches"/);
-    assert.match(mcpXml, /version="0\.5\.2"/);
+    assert.match(mcpXml, EXPECTED_VERSION_RE);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -481,7 +483,7 @@ test('TS/JS Class methods support bidirectional ClassName.method <-> method expa
     ]);
 
     const dottedMethodXml: string = responses[0].result.content[0].text;
-    assert.match(dottedMethodXml, /<skeleton_expansion[^>]*version="0\.5\.2"[^>]*expanded="1"/);
+    assert.match(dottedMethodXml, new RegExp(`<skeleton_expansion[^>]*version="${EXPECTED_VERSION.replace(/\./g, '\\.')}"[^>]*expanded="1"`));
     assert.match(dottedMethodXml, /symbol="SmartRouter\.match"/);
     assert.match(dottedMethodXml, /this\.routes\.some/);
     assert.equal(dottedMethodXml.includes('this.fallback'), false, 'OtherRouter.match must not leak into SmartRouter.match');
@@ -500,15 +502,15 @@ test('TS/JS Class methods support bidirectional ClassName.method <-> method expa
   }
 });
 
-test('Version strings are synchronized to 0.5.2 across packages, Web UI, CLI, and MCP', () => {
+test('Version strings are synchronized across packages, Web UI, CLI, and MCP', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const cliPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'packages', 'cli', 'package.json'), 'utf8'));
-  assert.equal(rootPkg.version, '0.5.2');
-  assert.equal(cliPkg.version, '0.5.2');
-  assert.equal(APP_VERSION, 'v0.5.2');
+  assert.equal(rootPkg.version, EXPECTED_VERSION);
+  assert.equal(cliPkg.version, EXPECTED_VERSION);
+  assert.equal(APP_VERSION, `v${EXPECTED_VERSION}`);
 
   const cliVersion = runCli(['--version']).trim();
   const mcpVersion = execFileSync(process.execPath, [MCP_BIN, '--version'], { encoding: 'utf8' }).trim();
-  assert.equal(cliVersion, 'ctxslice v0.5.2');
-  assert.equal(mcpVersion, 'ctxslice-mcp v0.5.2');
+  assert.equal(cliVersion, `ctxslice v${EXPECTED_VERSION}`);
+  assert.equal(mcpVersion, `ctxslice-mcp v${EXPECTED_VERSION}`);
 });

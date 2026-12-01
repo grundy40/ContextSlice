@@ -225,6 +225,11 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 
 ### 8. Changelog
 
+#### `v0.5.8` (2026-12-01)
+- **Web UI Cleanup, PDF Export Gating & Live Input Debouncing**: Removed the dead `Download GitHub Structure ZIP` link from `UniversalOutputPanel`, gated `Export PDF Brief` so it is only offered after a project codebase is loaded and sliced, added `180ms` query debouncing in `App.tsx`, memoized CLI/MCP script generation in `UniversalOutputPanel`, and added a `10K` (`10,240`) default Web UI budget option (`16,384` default CLI budget, `8,000` default MCP budget).
+- **Conservative Non-Focal Allocation & Relevance Cutoff**: Tightened `scriptGenerators.ts` and `contextAssembler.ts` so `hop === undefined` low-relevance matches no longer fill remaining `16K`/`32K` budget as peripheral `<skeleton>` noise, capped peripheral and non-focal additions when focal targets fit cleanly (`focal_complete="true"`), and filtered `<omitted_top_matches>` to high-signal matches only.
+- **Anti-Loop `<dependency_coverage>` & `expand_skeleton_cluster` Guards**: Tightened `<dependency_coverage>` when `focal_complete="true"` to direct call-graph dependencies (`lineCount >= 6`), deduplicated `expand_skeleton_cluster` candidates by location while prioritizing primary type/callable definitions (`struct`/`class`/`enum`/`trait`/`function`) ahead of secondary `impl` blocks, and added explicit `<note>` convergence messages on expanded and `expanded="0"` responses to prevent multi-turn expansion loops.
+
 #### `v0.5.7` (2026-12-01)
 - **P1 C/C++ Pointer & Reference Function Extraction Fix**: Updated C/C++ regex & Tree-sitter extractors (`src/engine/scriptGenerators.ts` and `src/engine/astParser.ts`) to support pointer (`*`, `**`) and reference (`&`) return modifiers with or without whitespace, strip leading `*` and `&` from extracted function names (so `dict *dictCreate(dictType *type)` indexes cleanly as `dictCreate` instead of being missed), require a real return-type identifier before matching C/C++ declarations (eliminating indented call false positives), and cache per-file comment/string masking in `findBraceEnd` via `WeakMap` for fast C/C++ multi-thousand-line parsing (verified on `redis/redis` `dictCreate` at `4K` budget).
 - **Dependency Coverage List (`<dependency_coverage>` / `[FOLDED]`) & TS Private Method Extraction**: Appended explicit `[FOLDED]: <symbol> (<filePath>:<startLine>)` markers at the end of `<context_slice>` outputs (ranking 1-hop/2-hop call-graph dependencies and folded skeletons before giant parent classes while preserving `used <= budget`), and added `#privateMethod` extraction in `extractTsClassMembers` (linking `Context.text -> Context.newResponse -> createResponseInstance` on `honojs/hono` at `8K` budget so small models like Qwen3.5-4B can directly target `<expand_symbol>createResponseInstance</expand_symbol>`).
@@ -614,6 +619,11 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.5.8`（2026-12-01）
+- **網頁介面精簡、PDF 匯出防呆與輸入去抖動優化**：移除 `UniversalOutputPanel` 中失效的 `Download GitHub Structure ZIP` 下載按鈕；為 `Export PDF Brief` 加上載入專案與切片結果的前置判斷（未載入專案前不顯示匯出按鈕）；於 `App.tsx` 加入 `180ms` 搜尋關鍵字去抖動並以 `useMemo` 延遲快取 CLI/MCP 指令稿生成；同步將網頁版預設預算調整為 `10K`（`10,240`）、CLI 預設預算為 `16,384`（MCP 維持 `8,000`）。
+- **保守非焦點配額與低相關雜訊過濾**：修正 `scriptGenerators.ts` 與 `contextAssembler.ts` 在 `16K`／`32K` 高預算下誤將低相關 `score > 0` 符號大量塞入 `<skeleton>` 的行為，改為僅保留焦點定義、直接呼叫鄰居與高相關詞彙，並於焦點完整收斂時標記 `focal_complete="true"` 與限縮 `<omitted_top_matches>`。
+- **防無窮展開迴圈護欄與 `expand_skeleton_cluster` 排序去重**：當 `focal_complete="true"` 時將 `<dependency_coverage>` 精簡為直接相依呼叫鏈；於 `expand_skeleton_cluster` 加入同檔同行去重、優先排序主要型別與函式定義（如 `struct Config` 優先於 `impl` 區塊），並在展開完成或 `expanded="0"` 時明確輸出 `<note>` 指示停止重複請求，大幅降低小型模型陷入多輪無效展開的風險。
 
 #### `v0.5.7`（2026-12-01）
 - **修復 P1（C/C++ 指標／參考函式名漏抓與解析效能優化）**：更新 `src/engine/scriptGenerators.ts` 與 `src/engine/astParser.ts` 的 C/C++ 正則與 Tree-sitter 查詢提取器，支援回傳型別與函式名稱之間無空白的指標／參考修飾符（`*`、`**`、`&`），並剝除函式名前導的 `*` 與 `&`，確保 `dict *dictCreate(dictType *type)` 能精準索引為 `dictCreate`；同步強制檢查回傳型別識別字（排除函式體內縮排呼叫誤判）並在 `findBraceEnd` 以 `WeakMap` 快取單檔遮罩行，大幅加速大型 C/C++ 專案解析（已於真實 `redis/redis` 倉儲 `--budget 4000` 驗收通過）。

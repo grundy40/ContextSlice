@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Copy, Download, FileText, Zap } from 'lucide-react';
 import { exportContextManualPdf } from '../engine/pdfManualExporter';
 import {
@@ -18,6 +18,7 @@ interface UniversalOutputPanelProps {
   assembly: ContextAssemblyResult;
   edges: DependencyEdge[];
   projectLabel: string;
+  hasLoadedProject: boolean;
   query: string;
   maxHops: 1 | 2;
   activeTarget: OutputTarget;
@@ -54,6 +55,7 @@ export function UniversalOutputPanel({
   assembly,
   edges,
   projectLabel,
+  hasLoadedProject,
   query,
   maxHops,
   activeTarget,
@@ -68,8 +70,10 @@ export function UniversalOutputPanel({
   const [clusterInspectorOpen, setClusterInspectorOpen] = useState<boolean>(false);
   const [pdfStatus, setPdfStatus] = useState<'idle' | 'generating' | 'done'>('idle');
 
+  const canExportPdf = hasLoadedProject && assembly.nodePlans.length > 0;
+
   const handleExportPdf = async () => {
-    if (pdfStatus === 'generating') return;
+    if (!canExportPdf || pdfStatus === 'generating') return;
     setPdfStatus('generating');
     try {
       await exportContextManualPdf({
@@ -97,21 +101,46 @@ export function UniversalOutputPanel({
     }
   };
 
-  const genConfig = {
-    query,
-    budgetTokens: assembly.budgetTokens,
-    maxHops,
-    toolDir,
-  };
+  const genConfig = useMemo(
+    () => ({
+      query,
+      budgetTokens: assembly.budgetTokens,
+      maxHops,
+      toolDir,
+    }),
+    [query, assembly.budgetTokens, maxHops, toolDir],
+  );
 
-  const cliScript = generateCliScript(genConfig);
-  const zeroMcp = generateZeroMcpDesktopConfig(genConfig);
-  const thinMcp = generateThinMcpServer(genConfig);
+  const cliScript = useMemo(
+    () => (activeTarget === 'cli' ? generateCliScript(genConfig) : ''),
+    [activeTarget, genConfig],
+  );
+  const zeroMcp = useMemo(
+    () =>
+      activeTarget === 'zero-mcp'
+        ? generateZeroMcpDesktopConfig(genConfig)
+        : { microRule: '', piSkill: '', watchCommand: '' },
+    [activeTarget, genConfig],
+  );
+  const thinMcp = useMemo(
+    () =>
+      activeTarget === 'thin-mcp'
+        ? generateThinMcpServer(genConfig)
+        : {
+            serverCode: '',
+            clientConfig: '',
+            opencodeConfig: '',
+            claudeCodeCmd: '',
+            hermesYamlConfig: '',
+            autoInvokeRule: '',
+            verifyCommand: '',
+          },
+    [activeTarget, genConfig],
+  );
   const taskPromptText = query.trim() || t.output.promptPlaceholderTask;
-  const browserCopyContent = t.output.buildPromptPacket(
-    assembly.assembledPacket,
-    taskPromptText,
-    promptTemplate,
+  const browserCopyContent = useMemo(
+    () => t.output.buildPromptPacket(assembly.assembledPacket, taskPromptText, promptTemplate),
+    [t.output, assembly.assembledPacket, taskPromptText, promptTemplate],
   );
 
   const utilPct = Math.min(100, assembly.budgetUtilizationPercent);
@@ -168,34 +197,27 @@ export function UniversalOutputPanel({
           </div>
         )}
 
-        <button
-          type="button"
-          disabled={pdfStatus === 'generating'}
-          onClick={() => void handleExportPdf()}
-          title={t.output.exportPdfTitle}
-          className="w-full py-1.5 px-3 rounded-md border border-slate-700/80 bg-[#0B0F17] hover:bg-slate-800/80 hover:border-sky-500/40 disabled:opacity-60 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-        >
-          {pdfStatus === 'done' ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span className="text-emerald-300">{t.output.pdfDone}</span>
-            </>
-          ) : (
-            <>
-              <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span>{pdfStatus === 'generating' ? t.output.pdfGenerating : t.output.pdfIdle}</span>
-            </>
-          )}
-        </button>
-
-        <a
-          href="/ContextSlice-v0.5.2.zip"
-          download="ContextSlice-v0.5.2.zip"
-          className="w-full py-1.5 px-3 rounded-md border border-slate-700/80 bg-[#0B0F17] hover:bg-slate-800/80 hover:border-emerald-500/40 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span>{locale === 'zh-TW' ? '下載完整專案壓縮檔 (GitHub 架構 ZIP)' : 'Download GitHub Structure ZIP'}</span>
-        </a>
+        {canExportPdf && (
+          <button
+            type="button"
+            disabled={pdfStatus === 'generating'}
+            onClick={() => void handleExportPdf()}
+            title={t.output.exportPdfTitle}
+            className="w-full py-1.5 px-3 rounded-md border border-slate-700/80 bg-[#0B0F17] hover:bg-slate-800/80 hover:border-sky-500/40 disabled:opacity-60 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            {pdfStatus === 'done' ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="text-emerald-300">{t.output.pdfDone}</span>
+              </>
+            ) : (
+              <>
+                <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>{pdfStatus === 'generating' ? t.output.pdfGenerating : t.output.pdfIdle}</span>
+              </>
+            )}
+          </button>
+        )}
 
         {/* Automated Skeleton Expansion MCP Tool-Call Strip */}
         {assembly.detectedClusters.length > 0 && assembly.autoExpansionToolCall && (

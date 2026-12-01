@@ -60,7 +60,7 @@ async function main() {
 
   const defaultConfig = {
     query: '',
-    budgetTokens: 32768,
+    budgetTokens: 16384,
     maxHops: 2,
     toolDir: './tools',
   };

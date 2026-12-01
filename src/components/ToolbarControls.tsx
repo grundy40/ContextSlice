@@ -8,7 +8,7 @@ interface ToolbarControlsProps {
   fileCount: number;
   query: string;
   onChangeQuery: (q: string) => void;
-  onAutoFocusByQuery: () => void;
+  onAutoFocusByQuery: (immediateQuery?: string) => void;
   budgetTokens: number;
   onChangeBudget: (budget: number) => void;
   maxHops: 1 | 2;
@@ -27,6 +27,7 @@ const BUDGET_OPTIONS = [
   1000,
   4000,
   8000,
+  10240,
   16000,
   32768,
   64000,
@@ -277,7 +278,7 @@ export function ToolbarControls({
               type="button"
               onClick={() => {
                 onChangeQuery(chip.q);
-                onAutoFocusByQuery();
+                onAutoFocusByQuery(chip.q);
               }}
               className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 query === chip.q
