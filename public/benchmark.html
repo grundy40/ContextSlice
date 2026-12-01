@@ -1,883 +1,327 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="zh-Hant">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ContextSlice — Hardcore Benchmark & Budget Sizing Guide</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>ContextSlice v0.5.7｜跨語言 Benchmark</title>
   <style>
     :root {
-      --bg: #0b0f19;
-      --surface: #131a2a;
-      --surface-alt: #1a2338;
-      --border: #26324d;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-soft: rgba(56, 189, 248, 0.14);
-      --green: #10b981;
-      --green-soft: rgba(16, 185, 129, 0.14);
-      --amber: #f59e0b;
-      --amber-soft: rgba(245, 158, 11, 0.14);
-      --red: #ef4444;
-      --red-soft: rgba(239, 68, 68, 0.14);
+      --ink: #132238; --muted: #617188; --line: #dce5ef; --paper: #f3f6fa;
+      --card: #fff; --navy: #10233f; --blue: #3478f6; --cyan: #19a7ae;
+      --green: #16865b; --red: #c94b50; --amber: #a96808; --purple: #7156c8;
+      --shadow: 0 12px 32px rgba(19,34,56,.07); --radius: 16px;
     }
     * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.65;
-    }
-    .container {
-      max-width: 1120px;
-      margin: 0 auto;
-      padding: 28px 20px 64px;
-    }
-    .topbar {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 28px;
-      flex-wrap: wrap;
-      gap: 12px;
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 1.1rem;
-      letter-spacing: 0.3px;
-    }
-    .brand-badge {
-      background: var(--accent-soft);
-      color: var(--accent);
-      border: 1px solid rgba(56,189,248,0.35);
-      padding: 3px 10px;
-      border-radius: 999px;
-      font-size: 0.78rem;
-      font-weight: 600;
-    }
-    .lang-switch {
-      display: inline-flex;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 4px;
-      gap: 4px;
-    }
-    .lang-btn {
-      border: none;
-      background: transparent;
-      color: var(--muted);
-      padding: 6px 14px;
-      border-radius: 999px;
-      font-size: 0.85rem;
-      font-weight: 600;
-      cursor: pointer;
-      transition: all 0.2s ease;
-    }
-    .lang-btn.active {
-      background: var(--accent);
-      color: #06101d;
-    }
-    .hero {
-      background: linear-gradient(135deg, #131b2e 0%, #0f172a 100%);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 32px;
-      margin-bottom: 28px;
-    }
-    .hero-tag {
-      display: inline-block;
-      background: var(--green-soft);
-      color: var(--green);
-      border: 1px solid rgba(16,185,129,0.3);
-      padding: 4px 12px;
-      border-radius: 999px;
-      font-size: 0.82rem;
-      font-weight: 600;
-      margin-bottom: 12px;
-    }
-    h1 {
-      margin: 0 0 12px;
-      font-size: 1.95rem;
-      line-height: 1.25;
-    }
-    .hero p {
-      margin: 0;
-      color: var(--muted);
-      font-size: 1.02rem;
-      max-width: 820px;
-    }
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 16px;
-      margin-bottom: 28px;
-    }
-    .kpi-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 20px;
-    }
-    .kpi-label {
-      color: var(--muted);
-      font-size: 0.86rem;
-      margin-bottom: 6px;
-    }
-    .kpi-val {
-      font-size: 1.75rem;
-      font-weight: 800;
-      color: var(--accent);
-      margin-bottom: 4px;
-    }
-    .kpi-val.green { color: var(--green); }
-    .kpi-sub {
-      color: var(--muted);
-      font-size: 0.82rem;
-    }
-    .section {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 26px;
-      margin-bottom: 26px;
-    }
-    .section h2 {
-      margin: 0 0 8px;
-      font-size: 1.32rem;
-    }
-    .section-desc {
-      margin: 0 0 20px;
-      color: var(--muted);
-      font-size: 0.94rem;
-    }
-    .calc-grid {
-      display: grid;
-      grid-template-columns: 1.1fr 0.9fr;
-      gap: 24px;
-      align-items: center;
-    }
-    @media (max-width: 820px) {
-      .calc-grid { grid-template-columns: 1fr; }
-    }
-    .control-group {
-      margin-bottom: 18px;
-    }
-    .control-header {
-      display: flex;
-      justify-content: space-between;
-      font-weight: 600;
-      margin-bottom: 8px;
-      font-size: 0.94rem;
-    }
-    input[type="range"] {
-      width: 100%;
-      accent-color: var(--accent);
-      cursor: pointer;
-    }
-    .mode-pills {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .mode-btn {
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-      color: var(--text);
-      padding: 8px 14px;
-      border-radius: 10px;
-      font-size: 0.86rem;
-      cursor: pointer;
-      transition: all 0.15s;
-    }
-    .mode-btn.active {
-      background: var(--accent-soft);
-      border-color: var(--accent);
-      color: var(--accent);
-      font-weight: 600;
-    }
-    .calc-result {
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 20px;
-    }
-    .res-row {
-      display: flex;
-      justify-content: space-between;
-      padding: 8px 0;
-      border-bottom: 1px solid rgba(255,255,255,0.06);
-      font-size: 0.92rem;
-    }
-    .res-row:last-of-type { border-bottom: none; }
-    .cmd-box {
-      margin-top: 14px;
-      background: #090d16;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.84rem;
-      color: #e2e8f0;
-    }
-    .copy-btn {
-      background: var(--accent);
-      color: #06101d;
-      border: none;
-      border-radius: 7px;
-      padding: 6px 12px;
-      font-weight: 700;
-      font-size: 0.8rem;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .charts-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
-    }
-    @media (max-width: 860px) {
-      .charts-grid { grid-template-columns: 1fr; }
-    }
-    .chart-card {
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 16px;
-    }
-    .chart-title {
-      font-weight: 700;
-      font-size: 0.95rem;
-      margin-bottom: 10px;
-      color: #e2e8f0;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.9rem;
-    }
-    th, td {
-      text-align: left;
-      padding: 12px 14px;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }
-    th {
-      background: var(--surface-alt);
-      color: var(--muted);
-      font-weight: 600;
-      font-size: 0.82rem;
-      text-transform: uppercase;
-      letter-spacing: 0.4px;
-    }
-    .badge {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 6px;
-      font-size: 0.78rem;
-      font-weight: 700;
-    }
-    .badge-pass { background: var(--green-soft); color: var(--green); }
-    .badge-fail { background: var(--red-soft); color: var(--red); }
-    .badge-warn { background: var(--amber-soft); color: var(--amber); }
-    .faq-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 16px;
-      margin-top: 14px;
-    }
-    .faq-card {
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 18px;
-    }
-    .faq-card h3 {
-      margin: 0 0 8px;
-      font-size: 1rem;
-      color: var(--accent);
-    }
-    .faq-card p {
-      margin: 0;
-      font-size: 0.9rem;
-      color: #cbd5e1;
-    }
-    .callout {
-      margin-top: 16px;
-      background: var(--amber-soft);
-      border: 1px solid rgba(245, 158, 11, 0.35);
-      border-radius: 12px;
-      padding: 14px 18px;
-      font-size: 0.9rem;
-      color: #fde68a;
-    }
-    footer {
-      text-align: center;
-      color: var(--muted);
-      font-size: 0.84rem;
-      margin-top: 32px;
-    }
-    code {
-      background: rgba(255,255,255,0.08);
-      padding: 2px 6px;
-      border-radius: 5px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.85em;
-    }
+    body { margin: 0; color: var(--ink); background: var(--paper); font: 15px/1.55 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .wrap { width: min(1440px, calc(100% - 40px)); margin: 0 auto; padding: 34px 0 54px; }
+    .hero { position: relative; overflow: hidden; border-radius: 24px; padding: 32px 34px 30px; color: #f4f8ff; background: linear-gradient(120deg, #10233f 0%, #193c66 58%, #146f79 120%); box-shadow: var(--shadow); }
+    .hero:after { content: ""; position: absolute; width: 390px; height: 390px; border: 1px solid rgba(255,255,255,.12); border-radius: 50%; right: -100px; top: -220px; box-shadow: 0 0 0 42px rgba(255,255,255,.025), 0 0 0 88px rgba(255,255,255,.025); pointer-events: none; }
+    .eyebrow { display: flex; align-items: center; gap: 9px; color: #9fe4e0; font-size: 12px; font-weight: 800; letter-spacing: .13em; text-transform: uppercase; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #6de0b0; box-shadow: 0 0 0 4px rgba(109,224,176,.15); }
+    h1 { margin: 13px 0 8px; font-size: clamp(28px, 4vw, 44px); line-height: 1.08; letter-spacing: -.04em; }
+    .lead { max-width: 850px; margin: 0; color: #cfdbeb; font-size: 15px; }
+    .hero-meta { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 22px; position: relative; z-index: 1; }
+    .pill { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border: 1px solid rgba(225,238,255,.18); border-radius: 999px; color: #e4edf8; background: rgba(255,255,255,.07); font-size: 12px; }
+    .pill b { color: #fff; font-weight: 750; }
+    .section { margin-top: 26px; }
+    .section-head { display: flex; justify-content: space-between; align-items: end; gap: 18px; margin: 0 2px 13px; }
+    h2 { margin: 0; font-size: 20px; letter-spacing: -.025em; }
+    .section-sub { max-width: 780px; margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+    .grid { display: grid; gap: 14px; }
+    .kpis { grid-template-columns: repeat(4, minmax(0,1fr)); }
+    .card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); box-shadow: 0 2px 8px rgba(19,34,56,.025); }
+    .kpi { min-height: 132px; padding: 19px 20px; }
+    .kpi-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-weight: 750; letter-spacing: .045em; text-transform: uppercase; }
+    .kpi-value { margin-top: 9px; font-size: 31px; line-height: 1.1; font-weight: 820; letter-spacing: -.04em; }
+    .kpi-note { margin-top: 8px; color: var(--muted); font-size: 12px; }
+    .kpi:nth-child(2) .kpi-value { color: var(--green); }
+    .kpi:nth-child(3) .kpi-value { color: var(--blue); }
+    .kpi:nth-child(4) .kpi-value { color: var(--purple); }
+    .env-grid { grid-template-columns: 1.2fr 1fr 1fr; }
+    .env { padding: 17px 19px; display: flex; align-items: flex-start; gap: 13px; }
+    .env-icon { width: 36px; height: 36px; flex: 0 0 36px; display: grid; place-items: center; border-radius: 11px; color: var(--blue); background: #eaf1ff; font-weight: 850; }
+    .env-label { color: var(--muted); font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .07em; }
+    .env-value { margin-top: 3px; font-size: 14px; font-weight: 750; }
+    .env-detail { color: var(--muted); font-size: 12px; }
+    .notice { display: flex; gap: 12px; margin-top: 14px; padding: 15px 17px; border: 1px solid #f0d89d; border-radius: 13px; color: #694a14; background: #fff9e9; font-size: 13px; }
+    .notice strong { color: #543807; }
+    .charts { grid-template-columns: 1fr 1fr; }
+    .chart-card { padding: 20px 22px; }
+    .chart-title { margin: 0; font-size: 15px; font-weight: 800; }
+    .chart-caption { margin: 4px 0 16px; color: var(--muted); font-size: 12px; }
+    .bars { display: grid; gap: 11px; }
+    .bar-row { display: grid; grid-template-columns: 150px minmax(60px,1fr) 78px; gap: 10px; align-items: center; }
+    .bar-name { overflow: hidden; color: #43546b; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+    .track { height: 13px; overflow: hidden; border-radius: 99px; background: #edf1f6; }
+    .fill { height: 100%; border-radius: inherit; transition: width .35s ease; }
+    .bar-value { text-align: right; color: #33465f; font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 15px; color: var(--muted); font-size: 11px; }
+    .legend span { display: inline-flex; gap: 6px; align-items: center; }
+    .legend i { width: 8px; height: 8px; border-radius: 3px; display: inline-block; }
+    .table-card { overflow: hidden; }
+    .table-toolbar { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; padding: 17px 18px; border-bottom: 1px solid var(--line); }
+    .controls { display: flex; flex-wrap: wrap; gap: 9px; }
+    label.control { display: grid; gap: 4px; color: var(--muted); font-size: 11px; font-weight: 750; }
+    select, input { min-height: 36px; padding: 7px 10px; border: 1px solid #cfd9e5; border-radius: 9px; color: var(--ink); background: #fff; font: inherit; font-size: 12px; }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; min-width: 1230px; border-collapse: separate; border-spacing: 0; }
+    thead th { position: sticky; top: 0; z-index: 1; padding: 12px 11px; color: #dfe9f5; background: #1a2c45; text-align: left; font-size: 11px; font-weight: 800; white-space: nowrap; }
+    thead th:first-child { left: 0; z-index: 2; min-width: 195px; }
+    tbody td { padding: 12px 11px; border-bottom: 1px solid #e9eef4; vertical-align: top; background: #fff; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: #f8fbff; }
+    tbody td:first-child { position: sticky; left: 0; z-index: 1; background: #fff; }
+    tbody tr:hover td:first-child { background: #f8fbff; }
+    .project-name { font-weight: 820; font-size: 13px; }
+    .project-query { max-width: 190px; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.35; }
+    .result { min-width: 135px; }
+    .badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 999px; font-size: 10px; font-weight: 850; white-space: nowrap; }
+    .pass { color: #106b48; background: #e5f6ed; }
+    .fail { color: #a6383e; background: #fdebed; }
+    .blocked { color: #8a5b0b; background: #fff2d7; }
+    .metric { margin-top: 6px; color: #3c4e65; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .reason { margin-top: 4px; max-width: 175px; color: var(--muted); font-size: 10px; line-height: 1.35; }
+    .method-head { min-width: 150px; }
+    .method-head small { display: block; margin-top: 2px; color: #aebed0; font-size: 10px; font-weight: 550; }
+    .aggregate { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .agg-card { padding: 19px 21px; }
+    .agg-card h3 { margin: 0 0 11px; font-size: 15px; }
+    .agg-list { display: grid; gap: 0; }
+    .agg-row { display: grid; grid-template-columns: minmax(170px,1fr) auto auto; align-items: center; gap: 14px; padding: 9px 0; border-top: 1px solid #edf1f5; font-size: 12px; }
+    .agg-row:first-child { border-top: 0; }
+    .agg-row .name { color: #485b72; }
+    .agg-row b { text-align: right; font-variant-numeric: tabular-nums; }
+    .small { color: var(--muted); font-size: 11px; }
+    details { padding: 16px 20px; }
+    details summary { cursor: pointer; color: #31527a; font-weight: 800; font-size: 13px; }
+    .methodology { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding-top: 14px; color: #4c5e73; font-size: 12px; }
+    .methodology h4 { margin: 0 0 7px; color: var(--ink); font-size: 12px; }
+    .methodology ul { margin: 0; padding-left: 18px; }
+    .methodology li { margin: 5px 0; }
+    .footer { margin-top: 22px; padding: 16px 3px 0; display: flex; justify-content: space-between; gap: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+    .hidden { display: none !important; }
+
+    .language-control { position:absolute; z-index:3; top:18px; right:20px; display:flex; align-items:center; gap:7px; color:#d8e6f6; font-size:11px; }
+    .language-control select { min-height:32px; border-color:rgba(255,255,255,.25); color:#fff; background:#183452; }
+    .language-control option { color:#132238; background:#fff; }
+    .hero { padding-right:175px; }
+    .chart-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+    .chart-control { display:flex; align-items:center; gap:7px; color:var(--muted); font-size:11px; font-weight:700; }
+    .chart-control select { min-height:32px; }
+    .chart-controls { display:flex; flex-wrap:wrap; gap:10px; }
+    .case-card { margin-top:14px; }
+    .chart-legend { display:flex; flex-wrap:wrap; gap:7px; margin:10px 0 4px; }
+    .legend-toggle { display:inline-flex; gap:6px; align-items:center; border:1px solid var(--line); border-radius:999px; padding:5px 9px; background:#fff; color:#40536b; font:inherit; font-size:10px; cursor:pointer; }
+    .legend-toggle[aria-pressed="false"] { opacity:.42; text-decoration:line-through; }
+    .legend-swatch { width:9px; height:9px; border-radius:3px; }
+    .svg-scroll { width:100%; overflow-x:auto; overscroll-behavior-x:contain; }
+    .svg-chart { min-width:620px; width:100%; }
+    .svg-chart svg { display:block; width:100%; height:auto; min-height:260px; }
+    .svg-chart text { fill:#62738a; font:11px Inter,system-ui,sans-serif; }
+    .svg-chart .axis { stroke:#cbd5e1; stroke-width:1; }
+    .svg-chart .gridline { stroke:#e9eef4; stroke-width:1; }
+    .svg-chart circle { cursor:crosshair; stroke:#fff; stroke-width:1.5; transition:r .12s; }
+    .svg-chart circle:hover { r:7; stroke:#132238; }
+    .chart-caption { min-height:18px; }
+    @media (max-width:600px) { .hero { padding-right:20px; padding-top:58px; } .language-control { top:14px; right:14px; } .chart-head { align-items:flex-start; } .chart-controls { width:100%; } }
+
+    @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2,minmax(0,1fr)); } .env-grid { grid-template-columns: 1fr; } .charts,.aggregate { grid-template-columns: 1fr; } }
+    @media (max-width: 600px) { .wrap { width: min(100% - 22px, 1440px); padding-top: 11px; } .hero { padding: 23px 20px; border-radius: 18px; } .kpi { padding: 15px; min-height: 117px; } .kpi-value { font-size: 25px; } .bar-row { grid-template-columns: 112px minmax(45px,1fr) 65px; gap: 7px; } .section-head { align-items: start; flex-direction: column; } .methodology { grid-template-columns: 1fr; } .footer { flex-direction: column; gap: 5px; } }
+    @media print { body { background: #fff; } .wrap { width: 100%; padding: 0; } .hero { print-color-adjust: exact; -webkit-print-color-adjust: exact; box-shadow: none; } .controls { display: none; } .card { box-shadow: none; break-inside: avoid; } .table-scroll { overflow: visible; } table { min-width: 0; font-size: 8px; } thead th, tbody td { padding: 5px; } .method-head { min-width: 0; } details > *:not(summary) { display: block; } }
   </style>
 </head>
 <body>
-  <div class="container">
-    <div class="topbar">
-      <div class="brand">
-        <span class="brand-badge">v0.4.8 AST SLICER</span>
-        <span>ContextSlice Benchmark &amp; Budget Guide</span>
+  <main class="wrap">
+    <header class="hero">
+      <div class="language-control"><label for="languageSelect" data-i18n="languageLabel">語言</label><select id="languageSelect" aria-label="Language"><option value="zh-Hant">繁體中文</option><option value="en">English</option></select></div>
+      <div class="eyebrow"><span class="dot"></span>ContextSlice · Cross-language code-edit benchmark</div>
+      <h1>小一點的 Context，<br>能否完成跨語言修改？</h1>
+      <p class="lead">最新版 v0.5.7 測試快照：比較全核心目錄、原生 Agent、三種固定切片，以及動態切片＋按需展開。這是 7 個程式碼修改案例的單次執行結果。</p>
+      <div class="hero-meta">
+        <span class="pill"><b>ContextSlice</b> v0.5.7</span>
+        <span class="pill">測試時間 <b>2026-12-01 20:26</b></span>
+        <span class="pill">案例 <b>7 repositories / 6 approaches</b></span>
+        <span class="pill">結果 <b>30 / 42 assertion PASS</b></span>
       </div>
-      <div class="lang-switch">
-        <button id="btn-en" class="lang-btn active" onclick="setLang('en')">English</button>
-        <button id="btn-zh" class="lang-btn" onclick="setLang('zh')">繁體中文</button>
-      </div>
-    </div>
+    </header>
 
-    <div class="hero">
-      <div class="hero-tag" data-i18n="heroTag">v0.4.8 • Sweet Spot, Inline Guard &amp; Cross-File Benchmark</div>
-      <h1 data-i18n="heroTitle">ContextSlice Benchmark, Sweet Spot &amp; v0.4.8 Budget Guide</h1>
-      <p data-i18n="heroDesc">Built for 10–50 KLOC repositories and 1,000–15,000+ line monolithic files: ctxslice-mcp defaults to 8,000 tokens with a 38,000-char inline transport guard and Outline-First maps, while CLI/Web retain 32K (100% patch accuracy across Hono, HTTPX, and Gin at -85.1% tokens).</p>
-    </div>
+    <section class="section">
+      <div class="section-head"><div><h2>執行環境</h2><p class="section-sub">以下為本次測試使用的本機模型與硬體，不代表其他推論服務或硬體的效能。</p></div></div>
+      <div class="grid env-grid">
+        <article class="card env"><div class="env-icon">AI</div><div><div class="env-label">Local model</div><div class="env-value">Qwen3.5-9B-Q4_K_M</div><div class="env-detail">量化模型檔標示 5.3 GB</div></div></article>
+        <article class="card env"><div class="env-icon">RT</div><div><div class="env-label">Inference runtime</div><div class="env-value">Hermes 內建 llama.cpp</div><div class="env-detail">本機推論流程</div></div></article>
+        <article class="card env"><div class="env-icon">HW</div><div><div class="env-label">Hardware</div><div class="env-value">RTX 4070 SUPER</div><div class="env-detail">系統記憶體 32 GB</div></div></article>
+      </div>
+    </section>
 
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label" data-i18n="kpi1Label">32K CLI Slice Patch Pass Rate</div>
-        <div class="kpi-val green">100% (3/3)</div>
-        <div class="kpi-sub" data-i18n="kpi1Sub">Matches full core directory with zero hallucinations</div>
+    <section class="section">
+      <div class="section-head"><div><h2>本次結果摘要</h2><p class="section-sub">依附件逐格重算。PASS 指符合本次 Promptfoo 設定的輸出斷言，不等同於 patch 已編譯或測試通過。</p></div></div>
+      <div class="grid kpis">
+        <article class="card kpi"><div class="kpi-label">所有條件的斷言結果</div><div class="kpi-value">30 / 42</div><div class="kpi-note">71.4%；混合了六種不同策略</div></article>
+        <article class="card kpi"><div class="kpi-label">固定切片 assertion pass</div><div class="kpi-value">21 / 21</div><div class="kpi-note">32K、16K、8K 各自 7/7</div></article>
+        <article class="card kpi"><div class="kpi-label">8K 報列 token 合計</div><div class="kpi-value">35,537</div><div class="kpi-note">每案平均 5,077 tokens；7/7 assertion PASS</div></article>
+        <article class="card kpi"><div class="kpi-label">8K 平均表列耗時</div><div class="kpi-value">13.33 秒</div><div class="kpi-note">七案總耗時平均；非單純模型生成時間</div></article>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label" data-i18n="kpi2Label">Sweet-Spot Token Reduction</div>
-        <div class="kpi-val">70%–90%</div>
-        <div class="kpi-sub" data-i18n="kpi2Sub">85.1% average savings in cross-repo benchmark</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label" data-i18n="kpi3Label">Scoped Default Budgets</div>
-        <div class="kpi-val">8K / 32K</div>
-        <div class="kpi-sub" data-i18n="kpi3Sub">MCP Inline Default: 8,000 | CLI &amp; Web UI: 32,768</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label" data-i18n="kpi4Label">MCP Inline Transport Guard</div>
-        <div class="kpi-val">38,000 chars</div>
-        <div class="kpi-sub" data-i18n="kpi4Sub">Hard output ceiling preventing host temp-file spills</div>
-      </div>
-    </div>
+      <div class="notice"><div>!</div><div><strong>判讀提醒：</strong>30/42 是六種方法的格數合計，不是單一方法成功率。這次的 PASS/FAIL 來自設定中的字串／簡單程式斷言；目前不能把它解讀成「30 個 patch 已通過編譯、測試或人工語意審查」。</div></div>
+    </section>
 
-    <div class="section">
-      <h2 data-i18n="calcTitle">1. Interactive Project Budget Calculator</h2>
-      <p class="section-desc" data-i18n="calcDesc">Adjust codebase size (KLOC) and task complexity to calculate the optimal --budget parameter and estimated token savings.</p>
-      <div class="calc-grid">
-        <div>
-          <div class="control-group">
-            <div class="control-header">
-              <span data-i18n="klocLabel">Codebase Size (KLOC)</span>
-              <span id="kloc-display" style="color: var(--accent);">30 KLOC</span>
-            </div>
-            <input type="range" id="kloc-slider" min="5" max="120" step="5" value="30" oninput="updateCalc()" />
-          </div>
-          <div class="control-group" style="margin-bottom: 0;">
-            <div class="control-header">
-              <span data-i18n="taskLabel">Task Type &amp; Complexity</span>
-            </div>
-            <div class="mode-pills">
-              <button class="mode-btn" id="mode-lookup" onclick="setMode('lookup')" data-i18n="modeLookup">Symbol / Bug Trace (MCP)</button>
-              <button class="mode-btn active" id="mode-patch" onclick="setMode('patch')" data-i18n="modePatch">Large Single File / Patch</button>
-              <button class="mode-btn" id="mode-refactor" onclick="setMode('refactor')" data-i18n="modeRefactor">Full Repo Overview (CLI)</button>
-            </div>
+    <section class="section">
+      <div class="section-head"><div><h2 data-i18n="performanceTitle">互動式效能比較</h2><p class="section-sub" data-i18n="performanceSub">切換指標、案例與方法，檢視本次七案的 tokens、耗時與斷言結果。全核心目錄請求遭拒，沒有有效 token 數，不以 0 表示。</p></div></div>
+      <div class="grid charts">
+        <article class="card chart-card"><div class="chart-head"><h3 class="chart-title" data-i18n="methodCompare">方法彙總比較</h3><label class="chart-control"><span data-i18n="metric">指標</span><select id="summaryMetric"><option value="pass">PASS 案數</option><option value="tokens">總 tokens</option><option value="seconds">平均耗時</option><option value="meanTokens">平均 tokens / 案</option></select></label></div><p class="chart-caption" id="summaryCaption"></p><div class="bars" id="summaryBars"></div></article>
+        <article class="card chart-card"><div class="chart-head"><h3 class="chart-title" data-i18n="efficiencyTitle">Token × 時間效率分布</h3><label class="chart-control"><span data-i18n="focusMethod">方法</span><select id="scatterMethod"></select></label></div><p class="chart-caption" data-i18n="scatterCaption">每個點代表一個方法在單一案例的結果；游標停留可看明細。x 軸為 tokens，y 軸為秒。</p><div class="svg-scroll"><div id="scatterPlot" class="svg-chart"></div></div></article>
+      </div>
+      <article class="card chart-card case-card"><div class="chart-head"><div><h3 class="chart-title" data-i18n="caseCompare">逐案效能對比</h3><p class="chart-caption" data-i18n="caseCaption">比較每案各方法的 token 用量或總耗時。可選單一案例，亦可點圖例切換方法顯示。</p></div><div class="chart-controls"><label class="chart-control"><span data-i18n="case">案例</span><select id="repoSelect"></select></label><label class="chart-control"><span data-i18n="metric">指標</span><select id="caseMetric"><option value="tokens">Tokens</option><option value="seconds">秒數</option></select></label></div></div><div id="caseLegend" class="chart-legend"></div><div class="svg-scroll"><div id="caseChart" class="svg-chart"></div></div></article>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><div><h2>七案逐格結果</h2><p class="section-sub">每格列出斷言狀態、報列 tokens、總耗時，以及附件中可識別的主要失敗訊息。橫向捲動可查看所有方法。</p></div></div>
+      <article class="card table-card">
+        <div class="table-toolbar">
+          <div><strong>Repository × 方法結果矩陣</strong><div class="small" id="rowCount">顯示 7 個案例</div></div>
+          <div class="controls">
+            <label class="control">篩選案例<input id="searchProject" type="search" placeholder="輸入 repo 或任務關鍵字"></label>
+            <label class="control">方法欄位<select id="methodFilter"><option value="all">顯示全部方法</option></select></label>
+            <label class="control">結果狀態<select id="statusFilter"><option value="all">全部狀態</option><option value="pass">PASS</option><option value="fail">FAIL</option><option value="blocked">上下文超限</option></select></label>
           </div>
         </div>
-        <div class="calc-result">
-          <div class="res-row">
-            <span style="color:var(--muted);" data-i18n="resTierLabel">Project Fit</span>
-            <strong id="res-tier">Sweet Spot: Small–Medium Repo (10–50 KLOC)</strong>
-          </div>
-          <div class="res-row">
-            <span style="color:var(--muted);" data-i18n="resBudgetLabel">Recommended Budget</span>
-            <strong id="res-budget" style="color:var(--accent);">8,000 tokens (MCP) / 16,000 (CLI)</strong>
-          </div>
-          <div class="res-row">
-            <span style="color:var(--muted);" data-i18n="resFullLabel">Est. Un-sliced Full Repo</span>
-            <span id="res-full">~360,000 tokens</span>
-          </div>
-          <div class="res-row">
-            <span style="color:var(--muted);" data-i18n="resSaveLabel">Est. Token Savings</span>
-            <strong id="res-save" style="color:var(--green);">97.8%</strong>
-          </div>
-          <div class="cmd-box">
-            <span id="cmd-text">npx @grundy40/contextslice "your query" --budget 16000</span>
-            <button class="copy-btn" id="copy-btn" onclick="copyCmd()" data-i18n="copyBtn">Copy CLI</button>
-          </div>
-        </div>
-      </div>
-    </div>
+        <div class="table-scroll"><table id="resultsTable"><thead><tr id="tableHead"></tr></thead><tbody id="tableBody"></tbody></table></div>
+      </article>
+    </section>
 
-    <div class="section">
-      <h2 data-i18n="chartSecTitle">2. Benchmark Results &amp; Budget Scaling Curves</h2>
-      <p class="section-desc" data-i18n="chartSecDesc">Left: Code-patching pass rate vs. average token usage across budgets. Right: Recommended budget sweet-spot curve by project scale.</p>
-      <div class="charts-grid">
-        <div class="chart-card">
-          <div class="chart-title" data-i18n="chart1Title">Fig 1. Code-Patch Pass Rate vs. Avg. Token Usage</div>
-          <svg viewBox="0 0 460 250" width="100%" height="auto">
-            <line x1="50" y1="30" x2="50" y2="195" stroke="#334155" stroke-width="1"/>
-            <line x1="50" y1="195" x2="410" y2="195" stroke="#334155" stroke-width="1"/>
-            <line x1="410" y1="30" x2="410" y2="195" stroke="#334155" stroke-width="1"/>
-            <line x1="50" y1="71" x2="410" y2="71" stroke="#1e293b" stroke-dasharray="4"/>
-            <line x1="50" y1="112" x2="410" y2="112" stroke="#1e293b" stroke-dasharray="4"/>
-            <line x1="50" y1="154" x2="410" y2="154" stroke="#1e293b" stroke-dasharray="4"/>
-            <text x="42" y="34" fill="#94a3b8" font-size="10" text-anchor="end">100%</text>
-            <text x="42" y="75" fill="#94a3b8" font-size="10" text-anchor="end">75%</text>
-            <text x="42" y="116" fill="#94a3b8" font-size="10" text-anchor="end">50%</text>
-            <text x="42" y="158" fill="#94a3b8" font-size="10" text-anchor="end">25%</text>
-            <text x="42" y="198" fill="#94a3b8" font-size="10" text-anchor="end">0%</text>
-            <text x="418" y="34" fill="#38bdf8" font-size="10">240K</text>
-            <text x="418" y="75" fill="#38bdf8" font-size="10">180K</text>
-            <text x="418" y="116" fill="#38bdf8" font-size="10">120K</text>
-            <text x="418" y="158" fill="#38bdf8" font-size="10">60K</text>
-            <text x="418" y="198" fill="#38bdf8" font-size="10">0K</text>
-            <rect x="72" y="30" width="24" height="165" fill="#10b981" rx="3"/>
-            <rect x="100" y="47" width="24" height="148" fill="#38bdf8" rx="3"/>
-            <text x="84" y="24" fill="#10b981" font-size="10" font-weight="bold" text-anchor="middle">100%</text>
-            <text x="112" y="41" fill="#38bdf8" font-size="10" text-anchor="middle">215K</text>
-            <text x="98" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle" data-i18n="svgFull">Full Core</text>
-            <rect x="162" y="30" width="24" height="165" fill="#10b981" rx="3"/>
-            <rect x="190" y="173" width="24" height="22" fill="#38bdf8" rx="3"/>
-            <text x="174" y="24" fill="#10b981" font-size="10" font-weight="bold" text-anchor="middle">100%</text>
-            <text x="202" y="167" fill="#38bdf8" font-size="10" text-anchor="middle">32K</text>
-            <text x="188" y="212" fill="#f8fafc" font-size="10" font-weight="bold" text-anchor="middle">32K (CLI)</text>
-            <rect x="252" y="140" width="24" height="55" fill="#ef4444" rx="3"/>
-            <rect x="280" y="184" width="24" height="11" fill="#38bdf8" rx="3"/>
-            <text x="264" y="134" fill="#ef4444" font-size="10" font-weight="bold" text-anchor="middle">33.3%</text>
-            <text x="292" y="178" fill="#38bdf8" font-size="10" text-anchor="middle">16K</text>
-            <text x="278" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">16K</text>
-            <rect x="342" y="140" width="24" height="55" fill="#ef4444" rx="3"/>
-            <rect x="370" y="189" width="24" height="6" fill="#38bdf8" rx="3"/>
-            <text x="354" y="134" fill="#ef4444" font-size="10" font-weight="bold" text-anchor="middle">33.3%</text>
-            <text x="382" y="183" fill="#38bdf8" font-size="10" text-anchor="middle">8K</text>
-            <text x="368" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">8K</text>
-            <rect x="115" y="228" width="10" height="10" fill="#10b981" rx="2"/>
-            <text x="130" y="237" fill="#94a3b8" font-size="10" data-i18n="svgLegPass">Patch Pass Rate (%)</text>
-            <rect x="255" y="228" width="10" height="10" fill="#38bdf8" rx="2"/>
-            <text x="270" y="237" fill="#94a3b8" font-size="10" data-i18n="svgLegTok">Avg. Token Usage</text>
-          </svg>
-        </div>
-
-        <div class="chart-card">
-          <div class="chart-title" data-i18n="chart2Title">Fig 2. Project Scale (KLOC) vs. v0.4.8 Budget Guide</div>
-          <svg viewBox="0 0 460 250" width="100%" height="auto">
-            <line x1="55" y1="30" x2="55" y2="195" stroke="#334155" stroke-width="1"/>
-            <line x1="55" y1="195" x2="425" y2="195" stroke="#334155" stroke-width="1"/>
-            <line x1="55" y1="45" x2="425" y2="45" stroke="#f59e0b" stroke-dasharray="5,4" stroke-width="1.2"/>
-            <line x1="55" y1="82" x2="425" y2="82" stroke="#1e293b" stroke-dasharray="4"/>
-            <line x1="55" y1="120" x2="425" y2="120" stroke="#1e293b" stroke-dasharray="4"/>
-            <line x1="55" y1="158" x2="425" y2="158" stroke="#10b981" stroke-dasharray="4,3" stroke-width="1.1"/>
-            <text x="48" y="48" fill="#f59e0b" font-size="10" font-weight="bold" text-anchor="end">32K</text>
-            <text x="48" y="85" fill="#94a3b8" font-size="10" text-anchor="end">24K</text>
-            <text x="48" y="123" fill="#94a3b8" font-size="10" text-anchor="end">16K</text>
-            <text x="48" y="161" fill="#10b981" font-size="10" font-weight="bold" text-anchor="end">8K</text>
-            <text x="48" y="198" fill="#94a3b8" font-size="10" text-anchor="end">0K</text>
-            <text x="80" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">5K</text>
-            <text x="160" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">15K</text>
-            <text x="245" y="212" fill="#10b981" font-size="10" font-weight="bold" text-anchor="middle">30K</text>
-            <text x="330" y="212" fill="#cbd5e1" font-size="10" text-anchor="middle">50K</text>
-            <text x="405" y="212" fill="#94a3b8" font-size="10" text-anchor="middle">100K+</text>
-            <text x="305" y="38" fill="#f59e0b" font-size="10" font-weight="bold" data-i18n="svgCap">32K CLI / Web Ceiling</text>
-            <text x="295" y="152" fill="#10b981" font-size="9.5" font-weight="bold" data-i18n="svgMcpCap">8K MCP Inline Default (38KB cap)</text>
-            <defs>
-              <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.32"/>
-                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0"/>
-              </linearGradient>
-            </defs>
-            <path d="M 80 176 Q 125 162, 160 158 T 245 120 T 330 62 L 405 45 L 405 195 L 80 195 Z" fill="url(#areaGrad)"/>
-            <path d="M 80 176 Q 125 162, 160 158 T 245 120 T 330 62 L 405 45" fill="none" stroke="#38bdf8" stroke-width="3"/>
-            <circle cx="80" cy="176" r="4.5" fill="#38bdf8"/>
-            <circle cx="160" cy="158" r="4.5" fill="#10b981"/>
-            <circle cx="245" cy="120" r="5" fill="#10b981"/>
-            <circle cx="330" cy="62" r="4.5" fill="#38bdf8"/>
-            <circle cx="405" cy="45" r="4.5" fill="#f59e0b"/>
-            <text x="80" y="167" fill="#e2e8f0" font-size="9.5" text-anchor="middle">4K–8K</text>
-            <text x="160" y="149" fill="#10b981" font-size="9.5" font-weight="bold" text-anchor="middle">8K</text>
-            <text x="245" y="109" fill="#10b981" font-size="10" font-weight="bold" text-anchor="middle">16K</text>
-            <text x="330" y="54" fill="#e2e8f0" font-size="9.5" text-anchor="middle">24K–32K</text>
-            <text x="405" y="61" fill="#f59e0b" font-size="9.5" font-weight="bold" text-anchor="middle">32K (SCIP &gt;100K)</text>
-            <text x="240" y="236" fill="#94a3b8" font-size="10" text-anchor="middle" data-i18n="svgXAxis">Codebase Size (Sweet Spot: 10–50 KLOC)</text>
-          </svg>
-        </div>
+    <section class="section">
+      <div class="section-head"><div><h2>彙總指標</h2><p class="section-sub">Token 與時間均是報告中的原始欄位彙總，單位與計量邊界尚未在附件中完整定義。</p></div></div>
+      <div class="grid aggregate">
+        <article class="card agg-card"><h3>各方法結果與成本</h3><div class="agg-list" id="aggregateList"></div></article>
+        <article class="card agg-card"><h3>觀察到的失敗型態</h3><div class="agg-list">
+          <div class="agg-row"><span class="name">全核心目錄</span><b>7 / 7 超限</b><span class="small">請求 68,688–125,517；上限 65,536</span></div>
+          <div class="agg-row"><span class="name">原生 Agent</span><b>3 案未完成</b><span class="small">均標示 MAX_TURNS_REACHED</span></div>
+          <div class="agg-row"><span class="name">動態切片＋展開</span><b>2 / 7 FAIL</b><span class="small">Hono、ripgrep；有擴展／回合上限訊息</span></div>
+          <div class="agg-row"><span class="name">固定切片 32K / 16K / 8K</span><b>21 / 21 PASS</b><span class="small">依附件的 Promptfoo 斷言標記</span></div>
+        </div></article>
       </div>
-    </div>
+    </section>
 
-    <div class="section">
-      <h2 data-i18n="benchTitle">3. Hardcore Code-Patch Breakdown by Repository</h2>
-      <p class="section-desc" data-i18n="benchDesc">Each task requires tracing upstream entry points, downstream helpers, and class field definitions to produce idiomatic patches.</p>
-      <div style="overflow-x: auto;">
-        <table>
-          <thead>
-            <tr>
-              <th data-i18n="thRepo">Repo / Lang</th>
-              <th data-i18n="thTask">Patch Task</th>
-              <th data-i18n="thFull">Full Core</th>
-              <th data-i18n="th32k">Slice 32K</th>
-              <th data-i18n="th16k">Slice 16K</th>
-              <th data-i18n="th8k">Slice 8K</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>Hono</strong><br><span style="color:var(--muted);font-size:0.8rem;">TypeScript</span></td>
-              <td data-i18n="taskHono">Refactor <code>Context.text()</code> fast path to include <code>nosniff</code> via <code>createResponseInstance</code> &amp; <code>TEXT_PLAIN</code>.</td>
-              <td><span class="badge badge-pass">PASS 1.00</span></td>
-              <td><span class="badge badge-pass">PASS 1.00</span></td>
-              <td><span class="badge badge-fail">FAIL 0.67</span><br><span style="color:var(--muted);font-size:0.78rem;" data-i18n="hono16Note">Missed TEXT_PLAIN def</span></td>
-              <td><span class="badge badge-fail">FAIL 0.67</span><br><span style="color:var(--muted);font-size:0.78rem;" data-i18n="hono8Note">Fell back to new Response</span></td>
-            </tr>
-            <tr>
-              <td><strong>HTTPX</strong><br><span style="color:var(--muted);font-size:0.8rem;">Python</span></td>
-              <td data-i18n="taskHttpx">Add <code>strict: bool = False</code> validation to <code>Timeout.__init__</code> while preserving <code>self.connect</code> assignments.</td>
-              <td><span class="badge badge-pass">PASS 1.00</span></td>
-              <td><span class="badge badge-pass">PASS 1.00</span></td>
-              <td><span class="badge badge-fail">FAIL 0.67</span><br><span style="color:var(--muted);font-size:0.78rem;" data-i18n="httpx16Note">Hallucinated _connect_timeout</span></td>
-              <td><span class="badge badge-warn">PASS 1.00</span><br><span style="color:var(--muted);font-size:0.78rem;" data-i18n="httpx8Note">Relied on prior training</span></td>
-            </tr>
-            <tr>
-              <td><strong>Gin</strong><br><span style="color:var(--muted);font-size:0.8rem;">Go</span></td>
-              <td data-i18n="taskGin">Refactor <code>Engine.Run()</code> to validate empty address after <code>resolveAddress(addr)</code> and preserve <code>engine.Handler()</code>.</td>
-              <td><span class="badge badge-pass">PASS 1.00</span></td>
-              <td><span class="badge badge-pass">PASS 1.00</span></td>
-              <td><span class="badge badge-pass">PASS 1.00</span></td>
-              <td><span class="badge badge-pass">PASS 1.00</span></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="section">
-      <h2 data-i18n="guideTitle">4. v0.4.8 Budget Sizing &amp; Sweet-Spot Matrix</h2>
-      <p class="section-desc" data-i18n="guideDesc">Aligned with v0.4.8 defaults: keep MCP responses strictly inline under 38,000 chars, and reserve 16K–32K for CLI or Web UI architecture views.</p>
-      <div style="overflow-x: auto;">
-        <table>
-          <thead>
-            <tr>
-              <th data-i18n="gTier">Scenario / Mode</th>
-              <th data-i18n="gSize">Target Scope</th>
-              <th data-i18n="gBudget">Recommended Budget</th>
-              <th data-i18n="gSave">Token Savings</th>
-              <th data-i18n="gUse">Behavior &amp; Transport Guard</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong data-i18n="t1Name">MCP Inline Default (<code>ctxslice-mcp</code>)</strong></td>
-              <td>10–50 KLOC / Single File</td>
-              <td><code style="color:var(--green);font-weight:bold;">8,000</code></td>
-              <td>75% – 92%</td>
-              <td data-i18n="t1Desc">Enforces <code>max_inline_chars = 38,000</code> hard guard for 100% inline delivery without temp-file spills.</td>
-            </tr>
-            <tr>
-              <td><strong data-i18n="t2Name">Symbol / Bug Trace (with <code>query</code>)</strong></td>
-              <td>Targeted Call Chain</td>
-              <td><code>4,000 – 8,000</code></td>
-              <td>80% – 95%</td>
-              <td data-i18n="t2Desc">Returns matched <code>&lt;focal&gt;</code> implementations + 1/2-hop skeletons cleanly inside MCP inline limits.</td>
-            </tr>
-            <tr>
-              <td><strong data-i18n="t3Name">Large Monolithic File (empty <code>query</code>)</strong></td>
-              <td>1,000 – 15,000+ lines</td>
-              <td><code>8,000</code> (MCP) / <code>16,000</code> (CLI)</td>
-              <td>85% – 96%</td>
-              <td data-i18n="t3Desc">Triggers Outline-First 1-line <code>&lt;skeleton&gt;</code> map (<code>0 full</code>) + <code>Coverage</code> summary; expand via <code>expand_skeleton_cluster</code>.</td>
-            </tr>
-            <tr>
-              <td><strong data-i18n="t4Name">Whole-Repo Architecture (CLI / Web UI)</strong></td>
-              <td>10–50 KLOC (CLI / Web)</td>
-              <td><code style="color:var(--accent);font-weight:bold;">16,000 – 32,768</code></td>
-              <td>70% – 90%</td>
-              <td data-i18n="t4Desc">Best for terminal/browser exports outside MCP inline caps; validated at 100% patch pass rate at 32K.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="section">
-      <h2 data-i18n="whyTitle">5. Sweet Spot, Known Limitations &amp; Architectural Trade-offs</h2>
-      <p class="section-desc" data-i18n="whyDesc">ContextSlice is engineered to be zero-dependency, zero-daemon, and instant on local codebases—here is where it shines and where complementary tools fit better:</p>
-      <div class="faq-grid">
-        <div class="faq-card">
-          <h3 data-i18n="f1Title">① The Sweet Spot (10–50 KLOC &amp; Mega-Files)</h3>
-          <p data-i18n="f1Desc">Too big for full-repo dump tools like <code>repomix</code> (100K+ tokens), yet too lean for heavy indexing servers or vector DBs. Combined with <code>v0.4.8</code> <strong>Outline-First</strong> maps and the <strong>38KB inline guard</strong>, massive 1K–15K+ line files stay navigable without temp-file truncation.</p>
+    <section class="section card">
+      <details>
+        <summary>評測方法、口徑與限制</summary>
+        <div class="methodology">
+          <div><h4>本次比較組別</h4><ul>
+            <li>對照組：全核心目錄。</li><li>原生 Agent：多輪 grep＋read。</li><li>ContextSlice 固定切片：32K（CLI 預設）、16K（MCP 預設）、8K。</li><li>動態切片＋按需展開：8K 起手。</li>
+          </ul></div>
+          <div><h4>解讀邊界</h4><ul>
+            <li>固定切片三種預算在本次七案中均標記 7/7 PASS；這只描述本次斷言結果。</li><li>全核心目錄的 tok 顯示 0 是因請求遭上下文上限拒絕，不代表成本為零或任務完成。</li><li>「動態」使用不同 provider／agent 流程；它與固定切片的差異不應只歸因於切片演算法。</li><li>總耗時按原 HTML 摘錄；含本機切片與模型／Agent 執行時間，與硬體、量化、服務設定及回合數有關。</li><li>表列 tokens 的輸入／輸出／工具呼叫統計口徑未明，跨方法加總僅作本報告欄位比較。</li><li>測試為單次結果、7 個案例，未提供重複試跑、patch 套用、編譯、測試或獨立語意審查紀錄。</li>
+          </ul></div>
         </div>
-        <div class="faq-card">
-          <h3 data-i18n="f2Title">② Static Call-Graph Boundaries</h3>
-          <p data-i18n="f2Desc">Dependency tracing relies on static Tree-sitter AST parsing. In codebases heavily driven by dependency injection (DI), dynamic reflection, event buses, or microservice RPC, static tracing stops at interface boundaries—pair with native <code>ripgrep</code> or LSP for cross-interface lookups.</p>
-        </div>
-        <div class="faq-card">
-          <h3 data-i18n="f3Title">③ On-the-Fly Parsing (No Disk Index)</h3>
-          <p data-i18n="f3Desc">Files are parsed dynamically on demand (backed by an in-memory <code>mtime</code> cache) with zero background daemon or external API keys. On monorepos exceeding ~100 KLOC or 5,000+ files, cold-start scans incur noticeable I/O &amp; CPU latency—use Sourcegraph SCIP or IDE pre-indexing there.</p>
-        </div>
-      </div>
-      <div class="callout" data-i18n="whyCallout">
-        <strong>⚡ Why MCP Defaults to 8,000 + 38,000 Chars (Not 32K–64K):</strong> Most MCP hosts spill tool outputs above ~40–50KB into temp files, forcing extra read turns and defeating token savings. Keeping single-turn MCP responses compact and pairing Outline-First maps with <code>expand_skeleton_cluster</code> beats dumping massive context blobs.
-      </div>
-    </div>
-
-    <footer>
-      Generated for ContextSlice GitHub Pages • Powered by AST Call-Graph Slicing &amp; Promptfoo Evaluation
-    </footer>
-  </div>
+      </details>
+    </section>
+    <footer class="footer"><span>ContextSlice v0.5.7 · Benchmark snapshot · 2026-12-01</span><span>資料來源：使用者提供之 Promptfoo YAML 與測試 summary.html；本頁未混入舊版公開 benchmark 數據。</span></footer>
+  </main>
 
   <script>
-    const i18n = {
-      en: {
-        heroTag: "v0.4.8 • Sweet Spot, Inline Guard & Cross-File Benchmark",
-        heroTitle: "ContextSlice Benchmark, Sweet Spot & v0.4.8 Budget Guide",
-        heroDesc: "Built for 10–50 KLOC repositories and 1,000–15,000+ line monolithic files: ctxslice-mcp defaults to 8,000 tokens with a 38,000-char inline transport guard and Outline-First maps, while CLI/Web retain 32K (100% patch accuracy across Hono, HTTPX, and Gin at -85.1% tokens).",
-        kpi1Label: "32K CLI Slice Patch Pass Rate",
-        kpi1Sub: "Matches full core directory with zero hallucinations",
-        kpi2Label: "Sweet-Spot Token Reduction",
-        kpi2Sub: "85.1% average savings in cross-repo benchmark",
-        kpi3Label: "Scoped Default Budgets",
-        kpi3Sub: "MCP Inline Default: 8,000 | CLI & Web UI: 32,768",
-        kpi4Label: "MCP Inline Transport Guard",
-        kpi4Sub: "Hard output ceiling preventing host temp-file spills",
-        calcTitle: "1. Interactive Project Budget Calculator",
-        calcDesc: "Adjust codebase size (KLOC) and task complexity to calculate the optimal --budget parameter and estimated token savings.",
-        klocLabel: "Codebase Size (KLOC)",
-        taskLabel: "Task Type & Complexity",
-        modeLookup: "Symbol / Bug Trace (MCP)",
-        modePatch: "Large Single File / Patch",
-        modeRefactor: "Full Repo Overview (CLI)",
-        resTierLabel: "Project Fit",
-        resBudgetLabel: "Recommended Budget",
-        resFullLabel: "Est. Un-sliced Full Repo",
-        resSaveLabel: "Est. Token Savings",
-        copyBtn: "Copy CLI",
-        copiedBtn: "Copied!",
-        chartSecTitle: "2. Benchmark Results & Budget Scaling Curves",
-        chartSecDesc: "Left: Code-patching pass rate vs. average token usage across budgets. Right: v0.4.8 recommended budget curve across the 10–50 KLOC sweet spot.",
-        chart1Title: "Fig 1. Code-Patch Pass Rate vs. Avg. Token Usage",
-        svgFull: "Full Core",
-        svgLegPass: "Patch Pass Rate (%)",
-        svgLegTok: "Avg. Token Usage",
-        chart2Title: "Fig 2. Project Scale (KLOC) vs. v0.4.8 Budget Guide",
-        svgCap: "32K CLI / Web Ceiling",
-        svgMcpCap: "8K MCP Inline Default (38KB cap)",
-        svgXAxis: "Codebase Size (Sweet Spot: 10–50 KLOC)",
-        benchTitle: "3. Hardcore Code-Patch Breakdown by Repository",
-        benchDesc: "Each task requires tracing upstream entry points, downstream helpers, and class field definitions to produce idiomatic patches.",
-        thRepo: "Repo / Lang",
-        thTask: "Patch Task",
-        thFull: "Full Core",
-        th32k: "Slice 32K",
-        th16k: "Slice 16K",
-        th8k: "Slice 8K",
-        taskHono: "Refactor <code>Context.text()</code> fast path to include <code>nosniff</code> via <code>createResponseInstance</code> &amp; <code>TEXT_PLAIN</code>.",
-        hono16Note: "Missed TEXT_PLAIN def",
-        hono8Note: "Fell back to new Response",
-        taskHttpx: "Add <code>strict: bool = False</code> validation to <code>Timeout.__init__</code> while preserving <code>self.connect</code> assignments.",
-        httpx16Note: "Hallucinated _connect_timeout",
-        httpx8Note: "Relied on prior training",
-        taskGin: "Refactor <code>Engine.Run()</code> to validate empty address after <code>resolveAddress(addr)</code> and preserve <code>engine.Handler()</code>.",
-        guideTitle: "4. v0.4.8 Budget Sizing & Sweet-Spot Matrix",
-        guideDesc: "Aligned with v0.4.8 defaults: keep MCP responses strictly inline under 38,000 chars, and reserve 16K–32K for CLI or Web UI architecture views.",
-        gTier: "Scenario / Mode",
-        gSize: "Target Scope",
-        gBudget: "Recommended Budget",
-        gSave: "Token Savings",
-        gUse: "Behavior & Transport Guard",
-        t1Name: "MCP Inline Default (<code>ctxslice-mcp</code>)",
-        t1Desc: "Enforces <code>max_inline_chars = 38,000</code> hard guard for 100% inline delivery without temp-file spills.",
-        t2Name: "Symbol / Bug Trace (with <code>query</code>)",
-        t2Desc: "Returns matched <code>&lt;focal&gt;</code> implementations + 1/2-hop skeletons cleanly inside MCP inline limits.",
-        t3Name: "Large Monolithic File (empty <code>query</code>)",
-        t3Desc: "Triggers Outline-First 1-line <code>&lt;skeleton&gt;</code> map (<code>0 full</code>) + <code>Coverage</code> summary; expand via <code>expand_skeleton_cluster</code>.",
-        t4Name: "Whole-Repo Architecture (CLI / Web UI)",
-        t4Desc: "Best for terminal/browser exports outside MCP inline caps; validated at 100% patch pass rate at 32K.",
-        whyTitle: "5. Sweet Spot, Known Limitations & Architectural Trade-offs",
-        whyDesc: "ContextSlice is engineered to be zero-dependency, zero-daemon, and instant on local codebases—here is where it shines and where complementary tools fit better:",
-        f1Title: "① The Sweet Spot (10–50 KLOC & Mega-Files)",
-        f1Desc: "Too big for full-repo dump tools like <code>repomix</code> (100K+ tokens), yet too lean for heavy indexing servers or vector DBs. Combined with <code>v0.4.8</code> <strong>Outline-First</strong> maps and the <strong>38KB inline guard</strong>, massive 1K–15K+ line files stay navigable without temp-file truncation.",
-        f2Title: "② Static Call-Graph Boundaries",
-        f2Desc: "Dependency tracing relies on static Tree-sitter AST parsing. In codebases heavily driven by dependency injection (DI), dynamic reflection, event buses, or microservice RPC, static tracing stops at interface boundaries—pair with native <code>ripgrep</code> or LSP for cross-interface lookups.",
-        f3Title: "③ On-the-Fly Parsing (No Disk Index)",
-        f3Desc: "Files are parsed dynamically on demand (backed by an in-memory <code>mtime</code> cache) with zero background daemon or external API keys. On monorepos exceeding ~100 KLOC or 5,000+ files, cold-start scans incur noticeable I/O &amp; CPU latency—use Sourcegraph SCIP or IDE pre-indexing there.",
-        whyCallout: "<strong>⚡ Why MCP Defaults to 8,000 + 38,000 Chars (Not 32K–64K):</strong> Most MCP hosts spill tool outputs above ~40–50KB into temp files, forcing extra read turns and defeating token savings. Keeping single-turn MCP responses compact and pairing Outline-First maps with <code>expand_skeleton_cluster</code> beats dumping massive context blobs."
-      },
-      zh: {
-        heroTag: "v0.4.8 • 最佳甜蜜點、Inline 護欄與實戰評測",
-        heroTitle: "ContextSlice 效能評測、適用場景與 v0.4.8 Budget 指南",
-        heroDesc: "專為 10–50 KLOC 中小型專案與 1,000–15,000+ 行超大單檔打造：ctxslice-mcp 預設 8,000 Tokens 搭配 38,000 字元硬性 Inline 護欄與 Outline-First 大綱地圖；CLI / 網頁版維持 32K（於 Hono、HTTPX、Gin 實測達 100% 改碼準確率並省下 85.1% Tokens）。",
-        kpi1Label: "32K CLI 切片改碼通過率",
-        kpi1Sub: "與完整核心目錄完全一致，零幻覺",
-        kpi2Label: "甜蜜點平均 Token 節省",
-        kpi2Sub: "70%–90% 節省幅度（跨專案實測平均 -85.1%）",
-        kpi3Label: "分流預設預算基準",
-        kpi3Sub: "MCP Inline 預設 8,000 ｜ CLI 與網頁版 32,768",
-        kpi4Label: "MCP Inline 傳輸護欄",
-        kpi4Sub: "硬性 38,000 字元上限，防止 Host 轉存暫存檔截斷",
-        calcTitle: "1. 互動式專案 Budget 配置計算器",
-        calcDesc: "調整專案程式碼規模（KLOC）與任務模式，取得符合 v0.4.8 規範的建議 --budget 參數與預估節省率。",
-        klocLabel: "專案程式碼規模 (KLOC)",
-        taskLabel: "任務模式與場景",
-        modeLookup: "特定符號 / Bug 追蹤 (MCP)",
-        modePatch: "大型單檔探索 / 修補",
-        modeRefactor: "全專案架構概覽 (CLI)",
-        resTierLabel: "專案規模定位",
-        resBudgetLabel: "建議 Budget 額度",
-        resFullLabel: "未切片全庫估算",
-        resSaveLabel: "預估節省 Token 比例",
-        copyBtn: "複製指令",
-        copiedBtn: "已複製！",
-        chartSecTitle: "2. 實測數據與 v0.4.8 預算配置曲線",
-        chartSecDesc: "左圖展示不同 Budget 下的跨檔案改碼通過率與 Token 消耗；右圖呈現 10–50 KLOC 甜蜜點區間的建議預算曲線。",
-        chart1Title: "圖 1：硬核改碼通過率 vs. 平均 Token 消耗",
-        svgFull: "全核心目錄",
-        svgLegPass: "改碼通過率 (%)",
-        svgLegTok: "平均 Token 消耗",
-        chart2Title: "圖 2：專案規模 (KLOC) vs. v0.4.8 預算建議曲線",
-        svgCap: "32K CLI / 網頁版上限",
-        svgMcpCap: "8K MCP Inline 預設（38KB 護欄）",
-        svgXAxis: "專案規模（最佳甜蜜點：10–50 KLOC）",
-        benchTitle: "3. 硬核實戰任務逐題表現明細",
-        benchDesc: "每道題目皆要求 AI 追蹤上游進入點、下游輔助函式與類別欄位定義，並產出符合專案原生架構的修補程式碼。",
-        thRepo: "專案 / 語言",
-        thTask: "實戰改碼任務",
-        thFull: "全核心目錄",
-        th32k: "切片 32K",
-        th16k: "切片 16K",
-        th8k: "切片 8K",
-        taskHono: "重構 <code>Context.text()</code> 快速路徑，沿用 <code>createResponseInstance</code> 與 <code>TEXT_PLAIN</code> 加上 <code>nosniff</code> 標頭。",
-        hono16Note: "漏看 TEXT_PLAIN 定義",
-        hono8Note: "退化為手寫 new Response",
-        taskHttpx: "修改 <code>Timeout.__init__</code> 新增 <code>strict: bool = False</code> 驗證，保留既有 <code>self.connect</code> 等屬性邏輯。",
-        httpx16Note: "屬性誤猜成 _connect_timeout",
-        httpx8Note: "仰賴預訓練記憶猜中",
-        taskGin: "重構 <code>Engine.Run()</code>，在 <code>resolveAddress(addr)</code> 後檢查空位址並保留 <code>engine.Handler()</code>。",
-        guideTitle: "4. v0.4.8 預算建議與甜蜜點矩陣",
-        guideDesc: "完全對齊 v0.4.8 實作：MCP 預設嚴守 8,000 Tokens ＋ 38,000 字元 Inline 護欄，16K–32K 留給 CLI 或網頁版跨模組輸出。",
-        gTier: "使用模式 / 場景",
-        gSize: "適用範圍",
-        gBudget: "建議 Budget",
-        gSave: "預估節省率",
-        gUse: "實際行為與傳輸護欄",
-        t1Name: "MCP Inline 預設模式 (<code>ctxslice-mcp</code>)",
-        t1Desc: "內建 <code>max_inline_chars = 38,000</code> 硬性護欄，確保 100% Inline 交付不被外層 Harness 截斷。",
-        t2Name: "特定符號 / Bug 追蹤（帶 <code>query</code>）",
-        t2Desc: "於 Inline 上限內精準回傳命中 <code>&lt;focal&gt;</code> 實作與 1/2-Hop 骨架。",
-        t3Name: "大型單檔探索（1K–15K+ 行，無 <code>query</code>）",
-        t3Desc: "自動切換 Outline-First 單行 <code>&lt;skeleton&gt;</code> 大綱（<code>0 full</code>）＋ <code>Coverage</code> 摘要，可再呼叫 <code>expand_skeleton_cluster</code>。",
-        t4Name: "全專案架構概覽（CLI / 網頁版）",
-        t4Desc: "適合終端機或瀏覽器匯出完整跨模組視角（不受 MCP Inline 封包限制，32K 實測 100% 改碼通過）。",
-        whyTitle: "5. 最佳甜蜜點、已知限制與架構邊界",
-        whyDesc: "為了維持零依賴、無背景服務且開箱即用的輕量本機體驗，以下誠實說明本工具最適合的場景與設計邊界：",
-        f1Title: "① 最佳甜蜜點（10–50 KLOC 與超大單檔）",
-        f1Desc: "專案大到用 <code>repomix</code> 全量打包會爆 100K+ Tokens，但又不必架設向量資料庫或索引伺服器；搭配 <code>v0.4.8</code> <strong>Outline-First 策略</strong>與 <strong>38KB Inline 護欄</strong>，可讓 1,000–15,000+ 行巨型單檔免落地暫存檔直接導覽。",
-        f2Title: "② 靜態呼叫圖邊界",
-        f2Desc: "依賴靜態 Tree-sitter AST 解析；若專案重度使用依賴注入（DI）、動態反射、Event Bus 或微服務 RPC，靜態追蹤會在介面邊界停止。建議搭配原生 <code>ripgrep</code> 或 LSP 工具進行跨介面引用查詢。",
-        f3Title: "③ 無持久化磁碟索引（On-the-fly Parsing）",
-        f3Desc: "採即時動態掃描（僅搭配記憶體 <code>mtime</code> 快取）、無背景常駐程式也免外部 API Key。若用於超過 ~100 KLOC 或 5,000+ 檔案的超大型 Monorepo，冷啟動會有明顯 I/O 與 CPU 延遲，此類規模建議改用 Sourcegraph SCIP 或 IDE 預索引方案。",
-        whyCallout: "<strong>⚡ 為什麼 MCP 預設限縮在 8,000 ＋ 38,000 字元，而不是 32K–64K？</strong> 多數 MCP Host 在回應超過 ~40–50KB 時會強制轉存暫存檔，導致 Agent 必須額外讀檔並抵消省 Token 效果。保持單輪回應緊湊並結合 Outline-First ＋ <code>expand_skeleton_cluster</code>，實戰表現遠勝一次塞滿巨量上下文。"
-      }
+    const METHODS = [
+      {id:'full', name:'全核心目錄', short:'Full core', subtitle:'對照組'},
+      {id:'agent', name:'原生 Agent', short:'Native Agent', subtitle:'多輪 grep＋read'},
+      {id:'s32', name:'切片 32K', short:'Slice 32K', subtitle:'CLI 預設'},
+      {id:'s16', name:'切片 16K', short:'Slice 16K', subtitle:'MCP 預設'},
+      {id:'s8', name:'切片 8K', short:'Slice 8K', subtitle:'極致省量'},
+      {id:'adaptive', name:'動態切片＋展開', short:'Dynamic', subtitle:'8K 起手'},
+    ];
+    const DATA = [
+      {repo:'hono', query:'text response header nosniff', full:{status:'blocked',tokens:null,seconds:0.3,request:125517,reason:'API 400：請求 125,517 > 可用上下文 65,536'}, agent:{status:'fail',tokens:22124,seconds:9.8,reason:'6 回合上限'}, s32:{status:'pass',tokens:12020,seconds:18.6}, s16:{status:'pass',tokens:8539,seconds:17.2}, s8:{status:'pass',tokens:5076,seconds:13.6}, adaptive:{status:'fail',tokens:31209,seconds:29.9,reason:'4 回合；展開 3 次後未通過'}},
+      {repo:'httpx', query:'Timeout init connect read write pool', full:{status:'blocked',tokens:null,seconds:0.2,request:71189,reason:'API 400：請求 71,189 > 可用上下文 65,536'}, agent:{status:'pass',tokens:5999,seconds:24.6}, s32:{status:'pass',tokens:17257,seconds:20.5}, s16:{status:'pass',tokens:9424,seconds:17.2}, s8:{status:'pass',tokens:5113,seconds:15.7}, adaptive:{status:'pass',tokens:21153,seconds:40.8}},
+      {repo:'gin', query:'Engine Run listen address empty', full:{status:'blocked',tokens:null,seconds:0.2,request:68688,reason:'API 400：請求 68,688 > 可用上下文 65,536'}, agent:{status:'fail',tokens:10652,seconds:14.4,reason:'6 回合上限；No matches'}, s32:{status:'pass',tokens:16959,seconds:20.8}, s16:{status:'pass',tokens:9676,seconds:14.6}, s8:{status:'pass',tokens:4830,seconds:13.3}, adaptive:{status:'pass',tokens:11729,seconds:22.1}},
+      {repo:'ripgrep', query:'SearcherBuilder binary detection default', full:{status:'blocked',tokens:null,seconds:0.2,request:115539,reason:'API 400：請求 115,539 > 可用上下文 65,536'}, agent:{status:'fail',tokens:6702,seconds:7.0,reason:'6 回合上限'}, s32:{status:'pass',tokens:12116,seconds:16.1}, s16:{status:'pass',tokens:8123,seconds:16.9}, s8:{status:'pass',tokens:4799,seconds:12.8}, adaptive:{status:'fail',tokens:28005,seconds:31.2,reason:'4 回合上限；展開 3 次'}},
+      {repo:'okhttp', query:'OkHttpClient Builder connectTimeout negative', full:{status:'blocked',tokens:null,seconds:0.2,request:124789,reason:'API 400：請求 124,789 > 可用上下文 65,536'}, agent:{status:'pass',tokens:9762,seconds:14.8}, s32:{status:'pass',tokens:19950,seconds:18.7}, s16:{status:'pass',tokens:9808,seconds:11.6}, s8:{status:'pass',tokens:4568,seconds:15.2}, adaptive:{status:'pass',tokens:18348,seconds:31.9}},
+      {repo:'redis', query:'dictCreate allocate dict null', full:{status:'blocked',tokens:null,seconds:0.2,request:116001,reason:'API 400：請求 116,001 > 可用上下文 65,536'}, agent:{status:'pass',tokens:4975,seconds:11.3}, s32:{status:'pass',tokens:21951,seconds:15.4}, s16:{status:'pass',tokens:10982,seconds:12.6}, s8:{status:'pass',tokens:5585,seconds:9.9}, adaptive:{status:'pass',tokens:5522,seconds:11.3}},
+      {repo:'llama.cpp', query:'llama_context_default_params context size 512', full:{status:'blocked',tokens:null,seconds:0.2,request:87240,reason:'API 400：請求 87,240 > 可用上下文 65,536'}, agent:{status:'pass',tokens:5207,seconds:16.9}, s32:{status:'pass',tokens:21717,seconds:19.0}, s16:{status:'pass',tokens:10844,seconds:15.0}, s8:{status:'pass',tokens:5566,seconds:12.8}, adaptive:{status:'pass',tokens:5541,seconds:29.2}},
+    ];
+    const TASKS = {
+      'hono':'為 Context.text() 快速路徑加入 nosniff 與正確純文字 Content-Type，沿用既有 response helper 與常數。',
+      'httpx':'新增 strict 參數；四種 timeout 最終皆為 None 時拋出 ValueError，同時保留既有預設合併邏輯。',
+      'gin':'解析 listen address 後，若結果為空，須在啟動 HTTP server 前回傳錯誤並保留既有流程。',
+      'ripgrep':'未明確設定 binary detection 時，預設遇到 NUL bytes 即 quit(0)。',
+      'okhttp':'Duration 版 connectTimeout 在轉換毫秒前拒絕負值。',
+      'redis':'dictCreate 配置 dict 後立即檢查 NULL，避免後續初始化解參考空指標。',
+      'llama.cpp':'將 llama_context_default_params() 的預設 n_ctx 從 512 改為 4096，保留其他欄位。'
     };
-
-    let currentLang = localStorage.getItem('ctxslice_bench_lang_v2') || 'en';
-    let currentMode = 'patch';
-
-    function setLang(lang) {
-      currentLang = lang;
-      localStorage.setItem('ctxslice_bench_lang_v2', lang);
-      document.documentElement.lang = lang === 'zh' ? 'zh-Hant' : 'en';
-      document.getElementById('btn-en').classList.toggle('active', lang === 'en');
-      document.getElementById('btn-zh').classList.toggle('active', lang === 'zh');
-      const dict = i18n[lang];
-      document.querySelectorAll('[data-i18n]').forEach(el => {
-        const key = el.getAttribute('data-i18n');
-        if (dict[key]) el.innerHTML = dict[key];
-      });
-      updateCalc();
-    }
-
-    function setMode(mode) {
-      currentMode = mode;
-      ['lookup', 'patch', 'refactor'].forEach(m => {
-        document.getElementById('mode-' + m).classList.toggle('active', m === mode);
-      });
-      updateCalc();
-    }
-
-    function updateCalc() {
-      const kloc = parseInt(document.getElementById('kloc-slider').value, 10);
-      document.getElementById('kloc-display').textContent = kloc + ' KLOC';
-
-      let cliBudget = 16000;
-      let mcpBudget = 8000;
-      let tierEn = '';
-      let tierZh = '';
-
-      if (kloc < 10) {
-        cliBudget = 8000;
-        tierEn = 'Micro / Scripts (< 10 KLOC)';
-        tierZh = '微型工具 / 腳本 (< 10 KLOC)';
-      } else if (kloc <= 50) {
-        cliBudget = 16000;
-        tierEn = 'Sweet Spot: Small–Medium Repo (10–50 KLOC)';
-        tierZh = '最佳甜蜜點：中小型專案 (10–50 KLOC)';
-      } else if (kloc < 100) {
-        cliBudget = 32768;
-        tierEn = 'Medium–Large Repo (50–100 KLOC)';
-        tierZh = '中大型專案 (50–100 KLOC)';
-      } else {
-        cliBudget = 32768;
-        tierEn = 'Beyond Sweet Spot (100+ KLOC — prefer subPath / SCIP)';
-        tierZh = '超過甜蜜點 (100+ KLOC — 建議搭配 subPath 或 SCIP)';
-      }
-
-      let activeBudget = cliBudget;
-      if (currentMode === 'lookup') {
-        activeBudget = kloc < 15 ? 4000 : mcpBudget;
-      } else if (currentMode === 'patch') {
-        activeBudget = kloc <= 50 ? 16000 : 32768;
-      } else if (currentMode === 'refactor') {
-        activeBudget = kloc < 15 ? 16000 : 32768;
-      }
-
-      const fullTokens = kloc * 12000;
-      const effectiveUsed = Math.min(fullTokens, activeBudget);
-      const savings = Math.max(0, ((1 - effectiveUsed / fullTokens) * 100)).toFixed(1);
-
-      document.getElementById('res-tier').textContent = currentLang === 'zh' ? tierZh : tierEn;
-      document.getElementById('res-budget').textContent = currentMode === 'lookup'
-        ? activeBudget.toLocaleString() + ' tokens (MCP inline guard: 38K chars)'
-        : activeBudget.toLocaleString() + ' tokens (CLI) / 8,000 (MCP)';
-      document.getElementById('res-full').textContent = '~' + fullTokens.toLocaleString() + ' tokens';
-      document.getElementById('res-save').textContent = savings + '%';
-      document.getElementById('cmd-text').textContent = `npx @grundy40/contextslice "your query" --budget ${activeBudget}`;
-    }
-
-    function copyCmd() {
-      const text = document.getElementById('cmd-text').textContent;
-      navigator.clipboard.writeText(text);
-      const btn = document.getElementById('copy-btn');
-      btn.textContent = i18n[currentLang].copiedBtn;
-      setTimeout(() => {
-        btn.textContent = i18n[currentLang].copyBtn;
-      }, 1500);
-    }
-
-    setLang(currentLang);
+    const TASKS_EN={
+      hono:'Add nosniff and the correct plain-text Content-Type to the Context.text() fast path, reusing the existing response helper and constants.',
+      httpx:'Add strict validation: raise ValueError when all four resolved timeouts are None, preserving current default-merging behavior.',
+      gin:'After resolving the listen address, return an error for an empty address before starting the HTTP server; preserve existing flow.',
+      ripgrep:'When binary detection is not explicitly configured, quit(0) by default on NUL bytes.',
+      okhttp:'Reject negative Duration values in connectTimeout before converting them to milliseconds.',
+      redis:'Check dictCreate allocation for NULL immediately, before metadata setup or dictionary initialization.',
+      'llama.cpp':'Change the default n_ctx in llama_context_default_params() from 512 to 4096 while preserving other fields.'
+    };
+    const EN={
+      'ContextSlice · Cross-language code-edit benchmark':'ContextSlice · Cross-language code-edit benchmark',
+      '小一點的 Context，':'Smaller context,', '能否完成跨語言修改？':'can it still edit across languages?',
+      '最新版 v0.5.7 測試快照：比較全核心目錄、原生 Agent、三種固定切片，以及動態切片＋按需展開。這是 7 個程式碼修改案例的單次執行結果。':'Latest v0.5.7 snapshot comparing full-core context, native agent, three fixed slices, and dynamic slicing with expansion. Results are from one run across seven code-edit cases.',
+      '測試時間 ':'Test date ', '案例 ':'Cases ', '結果 ':'Results ',
+      '執行環境':'Test environment','以下為本次測試使用的本機模型與硬體，不代表其他推論服務或硬體的效能。':'Local model and hardware used in this run; results do not represent other inference services or hardware.',
+      '量化模型檔標示 5.3 GB':'Quantized model file: 5.3 GB','本機推論流程':'Local inference runtime','系統記憶體 32 GB':'32 GB system memory',
+      '本次結果摘要':'Run summary','依附件逐格重算。PASS 指符合本次 Promptfoo 設定的輸出斷言，不等同於 patch 已編譯或測試通過。':'Recalculated from the supplied report. PASS means the output satisfied this Promptfoo assertion, not that the patch compiled or passed tests.',
+      '所有條件的斷言結果':'Assertions passed across all methods','混合了六種不同策略':'Combined across six different approaches','固定切片 assertion pass':'Fixed-slice assertions passed','32K、16K、8K 各自 7/7':'32K, 16K, and 8K each scored 7/7','8K 報列 token 合計':'Reported tokens · 8K','每案平均 5,077 tokens；7/7 assertion PASS':'5,077 tokens per case on average; 7/7 assertion PASS','8K 平均表列耗時':'Mean reported time · 8K','七案總耗時平均；非單純模型生成時間':'Mean across seven cases; not model generation time alone',
+      '判讀提醒：':'Interpretation:','30/42 是六種方法的格數合計，不是單一方法成功率。這次的 PASS/FAIL 來自設定中的字串／簡單程式斷言；目前不能把它解讀成「30 個 patch 已通過編譯、測試或人工語意審查」。':'30/42 is the sum across six methods, not one method’s success rate. PASS/FAIL comes from string/simple-code assertions and does not mean 30 patches passed compilation, tests, or human semantic review.',
+      '七案逐格結果':'Case-by-case results','每格列出斷言狀態、報列 tokens、總耗時，以及附件中可識別的主要失敗訊息。橫向捲動可查看所有方法。':'Each cell shows assertion status, reported tokens, elapsed time, and identifiable failure notes. Scroll horizontally to view all methods.',
+      'Repository × 方法結果矩陣':'Repository × method results','篩選案例':'Filter cases','輸入 repo 或任務關鍵字':'Search repo or task','方法欄位':'Method','顯示全部方法':'All methods','結果狀態':'Status','全部狀態':'All statuses','上下文超限':'Context limit exceeded',
+      '彙總指標':'Summary metrics','Token 與時間均是報告中的原始欄位彙總，單位與計量邊界尚未在附件中完整定義。':'Tokens and times are sums of report fields; their measurement boundaries are not fully specified in the source.',
+      '各方法結果與成本':'Results and reported cost by method','觀察到的失敗型態':'Observed failure patterns','3 案未完成':'3 cases incomplete','請求遭上下文上限拒絕':'Requests rejected by context limit','均標示 MAX_TURNS_REACHED':'All marked MAX_TURNS_REACHED','有擴展／回合上限訊息':'Expansion / turn-limit notes','固定切片 32K / 16K / 8K':'Fixed slices 32K / 16K / 8K','依附件的 Promptfoo 斷言標記':'As marked by supplied Promptfoo assertions',
+      '評測方法、口徑與限制':'Methodology, measurement, and limitations','本次比較組別':'Compared approaches','解讀邊界':'Interpretation limits','對照組：全核心目錄。':'Baseline: full core.','原生 Agent：多輪 grep＋read。':'Native agent: multiple grep + read turns.','ContextSlice 固定切片：32K（CLI 預設）、16K（MCP 預設）、8K。':'ContextSlice fixed slices: 32K (CLI default), 16K (MCP default), and 8K.','動態切片＋按需展開：8K 起手。':'Dynamic slicing with on-demand expansion, starting at 8K.',
+      '固定切片三種預算在本次七案中均標記 7/7 PASS；這只描述本次斷言結果。':'All three fixed-slice budgets were marked 7/7 PASS in these seven cases; this describes assertions only.',
+      '全核心目錄的 tok 顯示 0 是因請求遭上下文上限拒絕，不代表成本為零或任務完成。':'The full-core 0-token entry reflects a request rejected by the context limit, not zero cost or task completion.',
+      '「動態」使用不同 provider／agent 流程；它與固定切片的差異不應只歸因於切片演算法。':'Dynamic mode uses a different provider/agent flow; differences should not be attributed only to slicing.',
+      '總耗時按原 HTML 摘錄；含本機切片與模型／Agent 執行時間，與硬體、量化、服務設定及回合數有關。':'Elapsed time follows the source HTML and includes local slicing and model/agent execution; hardware, quantization, service settings, and turns affect it.',
+      '表列 tokens 的輸入／輸出／工具呼叫統計口徑未明，跨方法加總僅作本報告欄位比較。':'The token field’s input/output/tool-call scope is unspecified; cross-method totals compare only the reported field.',
+      '測試為單次結果、7 個案例，未提供重複試跑、patch 套用、編譯、測試或獨立語意審查紀錄。':'This is one run over seven cases, with no repeated trials or records of patch application, compilation, tests, or independent semantic review.',
+      '資料來源：使用者提供之 Promptfoo YAML 與測試 summary.html；本頁未混入舊版公開 benchmark 數據。':'Source: supplied Promptfoo YAML and test summary.html; no old public benchmark data is included.',
+      '查詢：':'Query: ', '任務：':'Task: ', '請求 ':'Request ', ' tok':' tok', ' 秒':' s', ' / 案':' / case', ' 秒/案':' s/case',
+      '全核心目錄':'Full core','原生 Agent':'Native agent','切片 32K':'Slice 32K','切片 16K':'Slice 16K','切片 8K':'Slice 8K','動態切片＋展開':'Dynamic + expansion',
+      '對照組':'Baseline','多輪 grep＋read':'Multiple grep + read turns','CLI 預設':'CLI default','MCP 預設':'MCP default','極致省量':'Lowest token budget','8K 起手':'Starts at 8K',
+      'PASS':'PASS','FAIL':'FAIL','上下文超限':'Context limit exceeded','語言':'Language',
+      '任務摘要':'Task', '未提供':'Not provided','顯示':'Showing','個案例':'cases','顯示 7 個案例':'Showing 7 cases','案例：':'Case: '
+    };
+    const I18N={
+      'zh-Hant':{...Object.fromEntries(Object.keys(EN).map(k=>[k,k])), languageLabel:'語言', performanceTitle:'互動式效能比較', performanceSub:'切換指標、案例與方法，檢視本次七案的 tokens、耗時與斷言結果。全核心目錄請求遭拒，沒有有效 token 數，不以 0 表示。', methodCompare:'方法彙總比較', metric:'指標', efficiencyTitle:'Token × 時間效率分布', focusMethod:'方法', scatterCaption:'每個點代表一個方法在單一案例的結果；游標停留可看明細。x 軸為 tokens，y 軸為秒。', caseCompare:'逐案效能對比', caseCaption:'比較每案各方法的 token 用量或總耗時。可選單一案例，亦可點圖例切換方法顯示。', case:'案例', allCases:'全部案例', passCases:'PASS 案數', totalTokens:'總 tokens', avgTime:'平均耗時', avgTokens:'平均 tokens / 案', seconds:'秒數', tokens:'Tokens', assertions:'斷言通過數', passPer7:'PASS 數 / 7 案；不代表測試通過率。', totalReportedTokens:'七案報列 tokens 合計', tokenScope:'依報表 tok 欄加總；原報表未定義輸入、輸出或多輪口徑。', noData:'無有效 token 數（請求超限）', tokensAxis:'Tokens', secondsAxis:'秒', hiddenMethod:'方法已隱藏', noPoints:'目前篩選條件沒有可繪製的資料點。', visibleCases:'顯示 {n} 個案例', methodHeader:'專案 / 查詢關鍵字', taskPrefix:'任務：', queryPrefix:'查詢：', requestPrefix:'請求 ', noReason:'', avgPerCase:' / 案', elapsedPerCase:' 秒/案', fullFailed:'7 / 7 超限', adaptiveFailed:'2 / 7 FAIL', fixedPass:'21 / 21 PASS', browserAuto:'依瀏覽器語系自動選擇', passLabel:'PASS', failLabel:'FAIL', blockedLabel:'上下文超限', methodNames:{full:'全核心目錄',agent:'原生 Agent',s32:'切片 32K',s16:'切片 16K',s8:'切片 8K',adaptive:'動態切片＋展開'}, subtitles:{full:'對照組',agent:'多輪 grep＋read',s32:'CLI 預設',s16:'MCP 預設',s8:'極致省量',adaptive:'8K 起手'}, tasks:TASKS, reasons:{'API 400':'API 400：請求超過可用上下文 65,536','6 回合上限':'6 回合上限','4 回合上限':'4 回合上限'}},
+      en:{languageLabel:'Language',performanceTitle:'Interactive performance comparison',performanceSub:'Switch metrics, cases, and methods to explore tokens, elapsed time, and assertion results for these seven cases. Full-core requests were rejected; unavailable token counts are not shown as zero.',methodCompare:'Method summary comparison',metric:'Metric',efficiencyTitle:'Token × time efficiency',focusMethod:'Method',scatterCaption:'Each point is one method on one case. Hover for details. X-axis: tokens; Y-axis: seconds.',caseCompare:'Per-case performance comparison',caseCaption:'Compare tokens or elapsed time by method and case. Select one case or toggle methods in the legend.',case:'Case',allCases:'All cases',passCases:'Cases passing assertions',totalTokens:'Total tokens',avgTime:'Mean elapsed time',avgTokens:'Mean tokens / case',seconds:'Seconds',tokens:'Tokens',assertions:'Assertion passes',passPer7:'PASS cases / 7; not a test pass rate.',totalReportedTokens:'Reported tokens across seven cases',tokenScope:'Sum of the report tok field; input/output/multi-turn scope is unspecified.',noData:'No valid token count (request exceeded context)',tokensAxis:'Tokens',secondsAxis:'Seconds',hiddenMethod:'Method hidden',noPoints:'No data points for the current filters.',visibleCases:'Showing {n} cases',methodHeader:'Project / query keywords',taskPrefix:'Task: ',queryPrefix:'Query: ',requestPrefix:'Request ',noReason:'',avgPerCase:' / case',elapsedPerCase:' s/case',fullFailed:'7 / 7 exceeded context',adaptiveFailed:'2 / 7 FAIL',fixedPass:'21 / 21 PASS',browserAuto:'Auto-detected from browser language',passLabel:'PASS',failLabel:'FAIL',blockedLabel:'Context limit exceeded',methodNames:{full:'Full core',agent:'Native agent',s32:'Slice 32K',s16:'Slice 16K',s8:'Slice 8K',adaptive:'Dynamic + expansion'},subtitles:{full:'Baseline',agent:'Multiple grep + read turns',s32:'CLI default',s16:'MCP default',s8:'Lowest token budget',adaptive:'Starts at 8K'},tasks:TASKS_EN,reasons:{'API 400':'API 400: request exceeded 65,536-token context','6 回合上限':'6-turn limit','4 回合上限':'4-turn limit'}}
+    };
+    let lang='zh-Hant';
+    const colors={full:'#aab5c3',agent:'#7156c8',s32:'#3478f6',s16:'#19a7ae',s8:'#16865b',adaptive:'#df9a28'};
+    const fmt=n=>n==null?'—':new Intl.NumberFormat(lang==='en'?'en-US':'zh-TW',{maximumFractionDigits:0}).format(n);
+    const tr=k=>I18N[lang][k] ?? I18N['zh-Hant'][k] ?? k;
+    const methodName=m=>I18N[lang].methodNames[m.id];
+    const totals=Object.fromEntries(METHODS.map(m=>{const a=DATA.map(d=>d[m.id]), vals=a.map(x=>x.tokens).filter(Number.isFinite),times=a.map(x=>x.seconds);return[m.id,{pass:a.filter(x=>x.status==='pass').length,tokens:vals.length?vals.reduce((x,y)=>x+y,0):null,meanTokens:vals.length?vals.reduce((x,y)=>x+y,0)/vals.length:null,meanSeconds:times.reduce((x,y)=>x+y,0)/times.length}]}));
+    const staticNodes=[...document.querySelectorAll('.wrap *')].flatMap(e=>[...e.childNodes]).filter(n=>n.nodeType===3&&n.textContent.trim());
+    const staticOriginal=new Map(staticNodes.map(n=>[n,n.textContent]));
+    const staticEN={
+      'ContextSlice · Cross-language code-edit benchmark':EN['ContextSlice · Cross-language code-edit benchmark'],'小一點的 Context，':EN['小一點的 Context，'],'能否完成跨語言修改？':EN['能否完成跨語言修改？'],
+      '最新版 v0.5.7 測試快照：比較全核心目錄、原生 Agent、三種固定切片，以及動態切片＋按需展開。這是 7 個程式碼修改案例的單次執行結果。':EN['最新版 v0.5.7 測試快照：比較全核心目錄、原生 Agent、三種固定切片，以及動態切片＋按需展開。這是 7 個程式碼修改案例的單次執行結果。'],
+      ' 測試時間 ':' Test date ',' 案例 ':' Cases ',' 結果 ':' Results ','執行環境':'Test environment','以下為本次測試使用的本機模型與硬體，不代表其他推論服務或硬體的效能。':EN['以下為本次測試使用的本機模型與硬體，不代表其他推論服務或硬體的效能。'],
+      '量化模型檔標示 5.3 GB':EN['量化模型檔標示 5.3 GB'],'本機推論流程':EN['本機推論流程'],'系統記憶體 32 GB':EN['系統記憶體 32 GB'],'本次結果摘要':EN['本次結果摘要'],'依附件逐格重算。PASS 指符合本次 Promptfoo 設定的輸出斷言，不等同於 patch 已編譯或測試通過。':EN['依附件逐格重算。PASS 指符合本次 Promptfoo 設定的輸出斷言，不等同於 patch 已編譯或測試通過。'],
+      '所有條件的斷言結果':EN['所有條件的斷言結果'],'混合了六種不同策略':EN['混合了六種不同策略'],'固定切片 assertion pass':EN['固定切片 assertion pass'],'32K、16K、8K 各自 7/7':EN['32K、16K、8K 各自 7/7'],'8K 報列 token 合計':EN['8K 報列 token 合計'],'每案平均 5,077 tokens；7/7 assertion PASS':EN['每案平均 5,077 tokens；7/7 assertion PASS'],'8K 平均表列耗時':EN['8K 平均表列耗時'],'七案總耗時平均；非單純模型生成時間':EN['七案總耗時平均；非單純模型生成時間'],
+      '判讀提醒：':EN['判讀提醒：'],'30/42 是六種方法的格數合計，不是單一方法成功率。這次的 PASS/FAIL 來自設定中的字串／簡單程式斷言；目前不能把它解讀成「30 個 patch 已通過編譯、測試或人工語意審查」。':EN['30/42 是六種方法的格數合計，不是單一方法成功率。這次的 PASS/FAIL 來自設定中的字串／簡單程式斷言；目前不能把它解讀成「30 個 patch 已通過編譯、測試或人工語意審查」。'],
+      '七案逐格結果':EN['七案逐格結果'],'每格列出斷言狀態、報列 tokens、總耗時，以及附件中可識別的主要失敗訊息。橫向捲動可查看所有方法。':EN['每格列出斷言狀態、報列 tokens、總耗時，以及附件中可識別的主要失敗訊息。橫向捲動可查看所有方法。'],'Repository × 方法結果矩陣':EN['Repository × 方法結果矩陣'],'篩選案例':EN['篩選案例'],'輸入 repo 或任務關鍵字':EN['輸入 repo 或任務關鍵字'],'方法欄位':EN['方法欄位'],'顯示全部方法':EN['顯示全部方法'],'結果狀態':EN['結果狀態'],'全部狀態':EN['全部狀態'],'上下文超限':EN['上下文超限'],
+      '彙總指標':EN['彙總指標'],'Token 與時間均是報告中的原始欄位彙總，單位與計量邊界尚未在附件中完整定義。':EN['Token 與時間均是報告中的原始欄位彙總，單位與計量邊界尚未在附件中完整定義。'],'各方法結果與成本':EN['各方法結果與成本'],'觀察到的失敗型態':EN['觀察到的失敗型態'],'3 案未完成':'3 cases incomplete','請求 68,688–125,517；上限 65,536':'Requests 68,688–125,517; limit 65,536','均標示 MAX_TURNS_REACHED':'All marked MAX_TURNS_REACHED','Hono、ripgrep；有擴展／回合上限訊息':'Hono, ripgrep; expansion/turn-limit notes','固定切片 32K / 16K / 8K':'Fixed slices 32K / 16K / 8K','依附件的 Promptfoo 斷言標記':'As marked by supplied Promptfoo assertions',
+      '評測方法、口徑與限制':EN['評測方法、口徑與限制'],'本次比較組別':EN['本次比較組別'],'解讀邊界':EN['解讀邊界'],'對照組：全核心目錄。':EN['對照組：全核心目錄。'],'原生 Agent：多輪 grep＋read。':EN['原生 Agent：多輪 grep＋read。'],'ContextSlice 固定切片：32K（CLI 預設）、16K（MCP 預設）、8K。':EN['ContextSlice 固定切片：32K（CLI 預設）、16K（MCP 預設）、8K。'],'動態切片＋按需展開：8K 起手。':EN['動態切片＋按需展開：8K 起手。'],
+      '固定切片三種預算在本次七案中均標記 7/7 PASS；這只描述本次斷言結果。':EN['固定切片三種預算在本次七案中均標記 7/7 PASS；這只描述本次斷言結果。'],'全核心目錄的 tok 顯示 0 是因請求遭上下文上限拒絕，不代表成本為零或任務完成。':EN['全核心目錄的 tok 顯示 0 是因請求遭上下文上限拒絕，不代表成本為零或任務完成。'],'「動態」使用不同 provider／agent 流程；它與固定切片的差異不應只歸因於切片演算法。':EN['「動態」使用不同 provider／agent 流程；它與固定切片的差異不應只歸因於切片演算法。'],'總耗時按原 HTML 摘錄；含本機切片與模型／Agent 執行時間，與硬體、量化、服務設定及回合數有關。':EN['總耗時按原 HTML 摘錄；含本機切片與模型／Agent 執行時間，與硬體、量化、服務設定及回合數有關。'],'表列 tokens 的輸入／輸出／工具呼叫統計口徑未明，跨方法加總僅作本報告欄位比較。':EN['表列 tokens 的輸入／輸出／工具呼叫統計口徑未明，跨方法加總僅作本報告欄位比較。'],'測試為單次結果、7 個案例，未提供重複試跑、patch 套用、編譯、測試或獨立語意審查紀錄。':EN['測試為單次結果、7 個案例，未提供重複試跑、patch 套用、編譯、測試或獨立語意審查紀錄。'],
+      '資料來源：使用者提供之 Promptfoo YAML 與測試 summary.html；本頁未混入舊版公開 benchmark 數據。':EN['資料來源：使用者提供之 Promptfoo YAML 與測試 summary.html；本頁未混入舊版公開 benchmark 數據。'],
+      '所有條件的斷言結果':'Assertions passed across all methods','PASS 數':'PASS cases','查詢關鍵字':'Query keywords','專案 / 查詢關鍵字':'Project / query keywords','查詢：':'Query: ','任務：':'Task: ','互動式效能比較':'Interactive performance comparison','切換指標、案例與方法，檢視本次七案的 tokens、耗時與斷言結果。全核心目錄請求遭拒，沒有有效 token 數，不以 0 表示。':'Switch metrics, cases, and methods to explore tokens, elapsed time, and assertion results for these seven cases. Full-core requests were rejected; unavailable token counts are not shown as zero.','方法彙總比較':'Method summary comparison','指標':'Metric','Token × 時間效率分布':'Token × time efficiency','方法':'Method','每個點代表一個方法在單一案例的結果；游標停留可看明細。x 軸為 tokens，y 軸為秒。':'Each point is one method on one case. Hover for details. X-axis: tokens; Y-axis: seconds.','逐案效能對比':'Per-case performance comparison','比較每案各方法的 token 用量或總耗時。可選單一案例，亦可點圖例切換方法顯示。':'Compare tokens or elapsed time by method and case. Select one case or toggle methods in the legend.','案例':'Case','PASS 案數':'Cases passing assertions','總 tokens':'Total tokens','平均耗時':'Mean elapsed time','平均 tokens / 案':'Mean tokens / case','秒數':'Seconds','7 / 7 超限':'7 / 7 exceeded context','2 / 7 FAIL':'2 / 7 FAIL','21 / 21 PASS':'21 / 21 PASS','全核心目錄':'Full core','原生 Agent':'Native agent','動態切片＋展開':'Dynamic slicing + expansion','測試時間':'Test date','案例':'Cases','結果':'Results','Hermes 內建 llama.cpp':'Hermes built-in llama.cpp','71.4%；混合了六種不同策略':'71.4%; pooled across six approaches','13.33 秒':'13.33 s'
+    };
+    function detectLanguage(){let list=[];try{list=navigator.languages||[navigator.language||'en']}catch{};return list.some(x=>/^zh(-|$)/i.test(x))?'zh-Hant':'en'}
+    function applyLanguage(next,save=true){lang=next==='en'?'en':'zh-Hant';document.documentElement.lang=lang;document.title=lang==='en'?'ContextSlice v0.5.7 | Cross-language Benchmark':'ContextSlice v0.5.7｜跨語言 Benchmark';staticOriginal.forEach((original,node)=>{const key=original.trim();const translated=lang==='en'?(staticEN[key]||EN[key]||key):key;node.textContent=original.replace(key,translated)});document.getElementById('languageSelect').value=lang;document.getElementById('languageSelect').options[0].textContent=lang==='en'?'Traditional Chinese':'繁體中文';document.getElementById('searchProject').placeholder=lang==='en'?'Search repo or task':'輸入 repo 或任務關鍵字';document.getElementById('methodFilter').options[0].textContent=lang==='en'?'All methods':'顯示全部方法';document.getElementById('statusFilter').options[0].textContent=lang==='en'?'All statuses':'全部狀態';document.getElementById('statusFilter').options[3].textContent=tr('blockedLabel');[...methodFilter.options].forEach((o,i)=>o.textContent=i===0?(lang==='en'?'All methods':'顯示全部方法'):methodName(METHODS[i-1]));const scatter=document.getElementById('scatterMethod');[...scatter.options].forEach((o,i)=>o.textContent=i===0?(lang==='en'?'All methods':'全部方法'):methodName(METHODS[i-1]));const repo=document.getElementById('repoSelect');if(repo.options.length)repo.options[0].textContent=tr('allCases');const metricLabels=lang==='en'?['Cases passing assertions','Total tokens','Mean elapsed time','Mean tokens / case']:['PASS 案數','總 tokens','平均耗時','平均 tokens / 案'];[...document.getElementById('summaryMetric').options].forEach((o,i)=>o.textContent=metricLabels[i]);[...document.getElementById('caseMetric').options].forEach((o,i)=>o.textContent=lang==='en'?(i===0?'Tokens':'Seconds'):(i===0?'Tokens':'秒數'));if(save){try{localStorage.setItem('contextslice-benchmark-lang',lang)}catch{}}renderAll()}
+    function renderBars(){const metric=document.getElementById('summaryMetric').value,field=metric==='seconds'?'meanSeconds':metric,labels={pass:tr('passCases'),tokens:tr('totalTokens'),seconds:tr('avgTime'),meanTokens:tr('avgTokens')};const values=METHODS.map(m=>totals[m.id][field]);const finite=values.filter(Number.isFinite),max=Math.max(...finite,1);document.getElementById('summaryCaption').textContent=metric==='pass'?tr('passPer7'):metric==='tokens'?tr('tokenScope'):metric==='seconds'?tr('Elapsed time is an average per case.'):tr('Average among cases with reported tokens.');document.getElementById('summaryBars').innerHTML=METHODS.map((m,i)=>{const v=values[i],na=v==null,w=na?0:Math.max(v>0?2:0,v/max*100),label=na?tr('noData'):metric==='seconds'?`${v.toFixed(2)} s`:fmt(metric==='meanTokens'?Math.round(v):v);return `<div class="bar-row"><div class="bar-name" title="${methodName(m)}">${methodName(m)}</div><div class="track"><div class="fill" style="width:${w}%;background:${colors[m.id]}"></div></div><div class="bar-value">${label}</div></div>`}).join('')}
+    let activeMethods=new Set(METHODS.map(m=>m.id));
+    function renderLegend(){document.getElementById('caseLegend').innerHTML=METHODS.map(m=>`<button class="legend-toggle" type="button" data-toggle="${m.id}" aria-pressed="${activeMethods.has(m.id)}"><i class="legend-swatch" style="background:${colors[m.id]}"></i>${methodName(m)}</button>`).join('');document.getElementById('caseLegend').querySelectorAll('button').forEach(b=>b.onclick=()=>{activeMethods.has(b.dataset.toggle)?activeMethods.delete(b.dataset.toggle):activeMethods.add(b.dataset.toggle);renderLegend();renderCaseChart();renderScatter()})}
+    function renderCaseChart(){const selected=document.getElementById('repoSelect').value,metric=document.getElementById('caseMetric').value,rows=selected==='all'?DATA:DATA.filter(d=>d.repo===selected),methods=METHODS.filter(m=>activeMethods.has(m.id));const w=Math.max(700,rows.length*135+100),h=300,L=58,R=18,T=16,B=48,plotW=w-L-R,plotH=h-T-B,vals=rows.flatMap(d=>methods.map(m=>d[m.id][metric]).filter(Number.isFinite)),max=Math.max(...vals,1),ticks=4,parts=[];for(let i=0;i<=ticks;i++){let y=T+plotH*i/ticks,v=max*(1-i/ticks);parts.push(`<line class="gridline" x1="${L}" x2="${w-R}" y1="${y}" y2="${y}"/><text x="${L-8}" y="${y+4}" text-anchor="end">${metric==='tokens'?fmt(v):v.toFixed(0)}</text>`)}let groupW=plotW/Math.max(rows.length,1),bw=Math.min(18,groupW/(methods.length+1));rows.forEach((d,ri)=>{methods.forEach((m,mi)=>{const v=d[m.id][metric];if(!Number.isFinite(v))return;const bh=v/max*plotH,x=L+ri*groupW+groupW/2+(mi-(methods.length-1)/2)*(bw+2)-bw/2,y=T+plotH-bh;parts.push(`<rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="3" fill="${colors[m.id]}"><title>${d.repo} · ${methodName(m)}: ${metric==='tokens'?fmt(v)+' tokens':v.toFixed(1)+' s'}</title></rect>`) });parts.push(`<text x="${L+ri*groupW+groupW/2}" y="${h-17}" text-anchor="middle">${d.repo}</text>`)});const unit=metric==='tokens'?tr('tokensAxis'):tr('secondsAxis');document.getElementById('caseChart').innerHTML=rows.length&&methods.length?`<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${tr('caseCompare')} · ${unit}">${parts.join('')}<line class="axis" x1="${L}" x2="${L}" y1="${T}" y2="${T+plotH}"/><line class="axis" x1="${L}" x2="${w-R}" y1="${T+plotH}" y2="${T+plotH}"/><text transform="translate(15 ${T+plotH/2}) rotate(-90)" text-anchor="middle">${unit}</text></svg>`:`<p class="small">${tr('noPoints')}</p>`}
+    function renderScatter(){const focus=document.getElementById('scatterMethod').value,w=760,h=310,L=66,R=20,T=18,B=45,plotW=w-L-R,plotH=h-T-B,points=DATA.flatMap(d=>METHODS.filter(m=>(focus==='all'||m.id===focus)&&activeMethods.has(m.id)&&Number.isFinite(d[m.id].tokens)).map(m=>({repo:d.repo,m,v:d[m.id]})));const maxX=Math.max(...points.map(p=>p.v.tokens),1),maxY=Math.max(...points.map(p=>p.v.seconds),1),ticks=4,p=[];for(let i=0;i<=ticks;i++){const x=L+plotW*i/ticks,y=T+plotH*i/ticks;p.push(`<line class="gridline" x1="${x}" x2="${x}" y1="${T}" y2="${T+plotH}"/><text x="${x}" y="${h-17}" text-anchor="middle">${fmt(maxX*i/ticks)}</text><line class="gridline" x1="${L}" x2="${L+plotW}" y1="${y}" y2="${y}"/><text x="${L-8}" y="${y+4}" text-anchor="end">${(maxY*(1-i/ticks)).toFixed(0)}</text>`)}points.forEach(a=>{const x=L+a.v.tokens/maxX*plotW,y=T+plotH-a.v.seconds/maxY*plotH;p.push(`<circle cx="${x}" cy="${y}" r="5" fill="${colors[a.m.id]}"><title>${a.repo} · ${methodName(a.m)}: ${fmt(a.v.tokens)} tokens, ${a.v.seconds.toFixed(1)} s · ${a.v.status.toUpperCase()}</title></circle>`) });document.getElementById('scatterPlot').innerHTML=points.length?`<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${tr('efficiencyTitle')}">${p.join('')}<line class="axis" x1="${L}" x2="${L}" y1="${T}" y2="${T+plotH}"/><line class="axis" x1="${L}" x2="${L+plotW}" y1="${T+plotH}" y2="${T+plotH}"/><text x="${L+plotW/2}" y="${h-2}" text-anchor="middle">${tr('tokensAxis')}</text><text transform="translate(15 ${T+plotH/2}) rotate(-90)" text-anchor="middle">${tr('secondsAxis')}</text></svg>`:`<p class="small">${tr('noPoints')}</p>`}
+    function renderTable(){const search=document.getElementById('searchProject').value.trim().toLowerCase(),method=document.getElementById('methodFilter').value,status=document.getElementById('statusFilter').value,visible=DATA.filter(d=>`${d.repo} ${d.query} ${TASKS[d.repo]} ${TASKS_EN[d.repo]}`.toLowerCase().includes(search)&&(status==='all'||(method==='all'?METHODS.some(m=>d[m.id].status===status):d[method].status===status)));document.getElementById('tableHead').innerHTML=`<th>${tr('methodHeader')}</th>`+METHODS.map(m=>`<th class="method-head" data-method="${m.id}">${methodName(m)}<small>${I18N[lang].subtitles[m.id]}</small></th>`).join('');document.getElementById('tableBody').innerHTML=visible.map(d=>`<tr><td><div class="project-name">${d.repo}</div><div class="project-query">${tr('queryPrefix')}${d.query}</div><div class="reason">${tr('taskPrefix')}${I18N[lang].tasks[d.repo]}</div></td>${METHODS.map(m=>{const r=d[m.id],statusText=r.status==='pass'?tr('passLabel'):r.status==='fail'?tr('failLabel'):tr('blockedLabel'),note=r.reason?`<div class="reason">${lang==='en'?(r.reason.includes('API 400')?I18N.en.reasons['API 400']:r.reason.includes('6 回合')?I18N.en.reasons['6 回合上限']:r.reason.replace('回合上限','-turn limit').replace('回合',' turns').replace('展開 3 次','expanded 3 times').replace('後未通過',' and did not pass').replace('；','; ')):r.reason}</div>`:'',metric=r.status==='blocked'?`<div class="metric">${tr('requestPrefix')}${fmt(r.request)} tok</div>`:`<div class="metric">${fmt(r.tokens)} tok</div>`;return `<td class="result" data-method="${m.id}"><span class="badge ${r.status}">${statusText}</span>${metric}<div class="metric">${r.seconds.toFixed(1)} ${lang==='en'?'s':'秒'}</div>${note}</td>`}).join('')}</tr>`).join('');document.querySelectorAll('[data-method]').forEach(el=>el.classList.toggle('hidden',method!=='all'&&el.dataset.method!==method));document.getElementById('rowCount').textContent=tr('visibleCases').replace('{n}',visible.length)}
+    function renderAggregate(){document.getElementById('aggregateList').innerHTML=METHODS.map(m=>{const x=totals[m.id],label=x.tokens==null?tr('noData'):fmt(x.tokens),mean=x.meanTokens==null?'—':`${fmt(Math.round(x.meanTokens))}${tr('avgPerCase')}`,time=`${x.meanSeconds.toFixed(2)}${tr('elapsedPerCase')}`;return `<div class="agg-row"><span class="name">${methodName(m)}</span><b>${x.pass}/7 PASS</b><span class="small">${label} · ${time}</span></div>`}).join('')}
+    function renderAll(){renderBars();renderLegend();renderCaseChart();renderScatter();renderTable();renderAggregate()}
+    const methodFilter=document.getElementById('methodFilter'),statusFilter=document.getElementById('statusFilter'),languageSelect=document.getElementById('languageSelect');let scatterAll=document.createElement('option');scatterAll.value='all';scatterAll.textContent='全部方法';document.getElementById('scatterMethod').appendChild(scatterAll);METHODS.forEach(m=>{let o=document.createElement('option');o.value=m.id;o.textContent=methodName(m);methodFilter.appendChild(o);let s=document.createElement('option');s.value=m.id;s.textContent=methodName(m);document.getElementById('scatterMethod').appendChild(s)});let all=document.createElement('option');all.value='all';all.textContent=tr('allCases');document.getElementById('repoSelect').appendChild(all);DATA.forEach(d=>{let o=document.createElement('option');o.value=d.repo;o.textContent=d.repo;document.getElementById('repoSelect').appendChild(o)});
+    document.getElementById('summaryMetric').onchange=renderBars;document.getElementById('caseMetric').onchange=renderCaseChart;document.getElementById('repoSelect').onchange=renderCaseChart;document.getElementById('scatterMethod').onchange=renderScatter;document.getElementById('searchProject').oninput=renderTable;methodFilter.onchange=renderTable;statusFilter.onchange=renderTable;languageSelect.onchange=()=>applyLanguage(languageSelect.value);
+    let saved='';try{saved=localStorage.getItem('contextslice-benchmark-lang')||''}catch{};applyLanguage(saved||detectLanguage(),false);
   </script>
 </body>
 </html>
