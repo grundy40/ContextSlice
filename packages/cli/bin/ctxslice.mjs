@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ctxslice.mjs — Zero-Config Multi-Language Local Structural Context Pre-Compiler (v0.5.8)
+ * ctxslice.mjs — Zero-Config Multi-Language Local Structural Context Pre-Compiler (v0.5.9)
  * Features: Multi-Language Structural Extractors, State-Machine Brace Matcher, True Call Graph (BFS), TF-IDF, Dual-State File Tree
  */
 import fs from 'node:fs';
@@ -3332,7 +3332,12 @@ function assembleContextSliceXml(opts) {
       const isGiantClass = b.kind === 'class' && b.lineCount > 50;
       const inFocalFile = focalFiles.has(b.filePath);
       if (isFocalComplete) {
-        if (!(calleeHop === 1 || calleeHop === 2 || hop === 1 || (inFocalFile && isSkel))) continue;
+        // Prune same-file internal methods/functions: they are already part of the file outline.
+        // Listing them in [FOLDED] triggers over-exploration traps in small models.
+        if (inFocalFile) continue;
+        // For external symbols, only retain direct callees or core interface/type declarations
+        if (calleeHop !== 1 && hop !== 1) continue;
+        if (b.kind !== 'interface' && b.kind !== 'type' && b.kind !== 'class') continue;
         if (b.lineCount < 6) continue;
       }
       seenKeys.add(k);
@@ -3371,6 +3376,8 @@ function assembleContextSliceXml(opts) {
     if (withNotice) {
       const notice = formatBudgetNotice('__USED_VAL__', budget, focalRequiredTokens, recommendedBudget);
       out.push('  <note>' + escapeXmlText(notice) + '</note>');
+    } else if (isFocalComplete) {
+      out.push('  <note>Target implementation is fully captured in the slice (focal_complete="true"). Necessary interfaces, constants, and enclosing definitions are present. Do NOT expand folded symbols unless an unresolved external type reference prevents code completion.</note>');
     }
     for (const rf of renderFiles) {
       if (rf.stubWinner) {
@@ -3568,12 +3575,12 @@ function assembleContextSliceXml(opts) {
 
 const args = process.argv.slice(2);
 if (args.includes('--version') || args.includes('-v')) {
-  process.stdout.write('ctxslice v0.5.8\n');
+  process.stdout.write('ctxslice v0.5.9\n');
   process.exit(0);
 }
 if (args.includes('--help') || args.includes('-h')) {
   process.stdout.write(
-    'ContextSlice CLI v0.5.8 — Zero-Config Multi-Language Structural Code Slicer\n\n' +
+    'ContextSlice CLI v0.5.9 — Zero-Config Multi-Language Structural Code Slicer\n\n' +
     'Usage:\n  ctxslice "<query>" [--root <dir|file>] [--sub <path>] [--budget <tokens>] [--exclude <globs>]\n\n' +
     'Options:\n  --root <dir|file>  Target repository directory or single file path (default: current directory)\n' +
     '  --sub <path>       Optional sub-directory or single file path relative to --root\n' +
@@ -4570,7 +4577,7 @@ const outputXml = assembleContextSliceXml({
   maxHops: 2,
   autoExpand: false,
   rootAttr: path.basename(targetRoot),
-  version: '0.5.8',
+  version: '0.5.9',
   subPathTag,
   includeParserAttr: false,
   isSingleFile,

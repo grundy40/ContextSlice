@@ -42,6 +42,13 @@ function formatBudgetLabel(b: number): string {
   return String(b);
 }
 
+function getBudgetOptionBadge(b: number, locale: string): string {
+  if (b === 8000) return locale === 'en' ? ' · ★ Extreme Savings' : ' · ★ 極致省量推薦';
+  if (b === 10240) return locale === 'en' ? ' · Web Default' : ' · Web 預設';
+  if (b === 16000) return locale === 'en' ? ' · CLI/MCP Default' : ' · CLI/MCP 預設';
+  return '';
+}
+
 interface TopicDef {
   zhLabel: string;
   enLabel: string;
@@ -257,7 +264,7 @@ export function ToolbarControls({
             >
               {BUDGET_OPTIONS.map((b) => (
                 <option key={b} value={b} className="bg-[#111827] text-slate-200">
-                  {formatBudgetLabel(b)} ({b.toLocaleString()})
+                  {formatBudgetLabel(b)} ({b.toLocaleString()}{getBudgetOptionBadge(b, locale)})
                 </option>
               ))}
             </select>

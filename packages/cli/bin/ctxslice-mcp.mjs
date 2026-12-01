@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ctxslice-mcp.mjs — Global Multi-Language MCP Server v0.5.8
+ * ctxslice-mcp.mjs — Global Multi-Language MCP Server v0.5.9
  * Features: Embedded Base64 Tree-sitter WASM + Lazy Cache (~/.contextslice/parsers),
  *           State-Machine Brace Matcher Fallback, True Call Graph (BFS), TF-IDF, subPath Sandbox, mtime Cache
  */
@@ -11,7 +11,7 @@ import readline from 'node:readline';
 import { createRequire } from 'node:module';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
-  process.stdout.write('ctxslice-mcp v0.5.8\n');
+  process.stdout.write('ctxslice-mcp v0.5.9\n');
   process.exit(0);
 }
 
@@ -3344,7 +3344,12 @@ function assembleContextSliceXml(opts) {
       const isGiantClass = b.kind === 'class' && b.lineCount > 50;
       const inFocalFile = focalFiles.has(b.filePath);
       if (isFocalComplete) {
-        if (!(calleeHop === 1 || calleeHop === 2 || hop === 1 || (inFocalFile && isSkel))) continue;
+        // Prune same-file internal methods/functions: they are already part of the file outline.
+        // Listing them in [FOLDED] triggers over-exploration traps in small models.
+        if (inFocalFile) continue;
+        // For external symbols, only retain direct callees or core interface/type declarations
+        if (calleeHop !== 1 && hop !== 1) continue;
+        if (b.kind !== 'interface' && b.kind !== 'type' && b.kind !== 'class') continue;
         if (b.lineCount < 6) continue;
       }
       seenKeys.add(k);
@@ -3383,6 +3388,8 @@ function assembleContextSliceXml(opts) {
     if (withNotice) {
       const notice = formatBudgetNotice('__USED_VAL__', budget, focalRequiredTokens, recommendedBudget);
       out.push('  <note>' + escapeXmlText(notice) + '</note>');
+    } else if (isFocalComplete) {
+      out.push('  <note>Target implementation is fully captured in the slice (focal_complete="true"). Necessary interfaces, constants, and enclosing definitions are present. Do NOT expand folded symbols unless an unresolved external type reference prevents code completion.</note>');
     }
     for (const rf of renderFiles) {
       if (rf.stubWinner) {
@@ -3580,7 +3587,7 @@ function assembleContextSliceXml(opts) {
 
 const TOOL_DEF = {
   name: 'get_context_slice',
-  description: 'PRIMARY code-reading tool (v0.5.8) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, and Dual-State File Tree. When focal_complete="true" and needed symbols are already shown in <focal>, answer directly without unnecessary expand_skeleton_cluster calls.',
+  description: 'PRIMARY code-reading tool (v0.5.9) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, and Dual-State File Tree. When focal_complete="true" and needed symbols are already shown in <focal>, answer directly without unnecessary expand_skeleton_cluster calls.',
   annotations: { readOnlyHint: true },
   _meta: { 'anthropic/maxResultSizeChars': 200000 },
   inputSchema: {
@@ -3600,7 +3607,7 @@ const TOOL_DEF = {
 
 const EXPAND_TOOL_DEF = {
   name: 'expand_skeleton_cluster',
-  description: 'Skeleton Expansion MCP tool to expand specific folded dependencies once (definition-first, prefer exact symbol names from [FOLDED]). Do not repeat identical expand calls when a <note> states all matches are expanded or no additional matches remain.',
+  description: 'Skeleton Expansion MCP tool to expand specific folded dependencies once (definition-first, prefer exact symbol names from [FOLDED]). Do NOT call when focal_complete="true" unless an unresolved external type reference prevents code completion. Do not repeat identical expand calls when a <note> states all matches are expanded or no additional matches remain.',
   annotations: { readOnlyHint: true },
   _meta: { 'anthropic/maxResultSizeChars': 200000 },
   inputSchema: {
@@ -5307,7 +5314,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
       } else if (includeExpansionNote) {
         sections.push(`  <note>Expanded all ${curExpanded} matching definitions. Do not repeat expand_skeleton_cluster for these symbols.</note>`);
       }
-      return `<skeleton_expansion version="0.5.8" root="${escapeXmlAttr(root)}" subPath="${escapeXmlAttr(subPath || '')}"${excludedAttr} expanded="${curExpanded}" used="0">\n${sections.join('\n')}\n</skeleton_expansion>`;
+      return `<skeleton_expansion version="0.5.9" root="${escapeXmlAttr(root)}" subPath="${escapeXmlAttr(subPath || '')}"${excludedAttr} expanded="${curExpanded}" used="0">\n${sections.join('\n')}\n</skeleton_expansion>`;
     };
 
     let draftXml = renderExpandPacket();
@@ -5392,7 +5399,7 @@ async function sliceProject(query, projectPath, budget = DEFAULT_MCP_BUDGET, aut
         maxHops: 2,
         autoExpand,
         rootAttr: root,
-        version: '0.5.8',
+        version: '0.5.9',
         subPathTag,
         includeParserAttr: true,
         isSingleFile: false,
@@ -5432,7 +5439,7 @@ async function sliceProject(query, projectPath, budget = DEFAULT_MCP_BUDGET, aut
       maxHops: 2,
       autoExpand,
       rootAttr: root,
-      version: '0.5.8',
+      version: '0.5.9',
       subPathTag,
       includeParserAttr: true,
       isSingleFile,
@@ -5473,9 +5480,9 @@ function formatParameterErrorXml(toolName, missingFields) {
     exampleCall = '{"projectPath": "<absolute path>", "query": "<keywords or empty string>"}';
   }
   const body = '  <hint>' + hint + '</hint>\n  <example_call>' + exampleCall + '</example_call>';
-  const draft = '<parameter_error tool="' + toolName + '" version="0.5.8" missing="' + missingStr + '" used="0">\n' + body + '\n</parameter_error>';
+  const draft = '<parameter_error tool="' + toolName + '" version="0.5.9" missing="' + missingStr + '" used="0">\n' + body + '\n</parameter_error>';
   const usedTk = estimateTokens(draft);
-  return '<parameter_error tool="' + toolName + '" version="0.5.8" missing="' + missingStr + '" used="' + usedTk + '">\n' + body + '\n</parameter_error>';
+  return '<parameter_error tool="' + toolName + '" version="0.5.9" missing="' + missingStr + '" used="' + usedTk + '">\n' + body + '\n</parameter_error>';
 }
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -5491,7 +5498,7 @@ rl.on('line', async (line) => {
     return send({
       protocolVersion: req.params?.protocolVersion || '2024-11-05',
       capabilities: { tools: {} },
-      serverInfo: { name: 'ctxslice-thin', version: '0.5.8' }
+      serverInfo: { name: 'ctxslice-thin', version: '0.5.9' }
     });
   }
   if (req.method === 'ping') return send({});

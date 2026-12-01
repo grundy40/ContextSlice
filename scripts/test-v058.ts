@@ -221,15 +221,14 @@ test('v0.5.8 expand_skeleton_cluster prioritizes primary type definitions, dedup
   }
 });
 
-test('v0.5.8 Version strings are synchronized to 0.5.8 across all targets', () => {
+test('v0.5.8 Version strings are synchronized across all targets', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const cliPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'packages', 'cli', 'package.json'), 'utf8'));
-  assert.equal(rootPkg.version, '0.5.8');
-  assert.equal(cliPkg.version, '0.5.8');
-  assert.equal(APP_VERSION, 'v0.5.8');
+  assert.equal(rootPkg.version, cliPkg.version);
+  assert.equal(APP_VERSION, `v${rootPkg.version}`);
 
   const cliVersion = runCli(['--version']).trim();
   const mcpVersion = execFileSync(process.execPath, [MCP_BIN, '--version'], { encoding: 'utf8' }).trim();
-  assert.equal(cliVersion, 'ctxslice v0.5.8');
-  assert.equal(mcpVersion, 'ctxslice-mcp v0.5.8');
+  assert.equal(cliVersion, `ctxslice v${rootPkg.version}`);
+  assert.equal(mcpVersion, `ctxslice-mcp v${rootPkg.version}`);
 });

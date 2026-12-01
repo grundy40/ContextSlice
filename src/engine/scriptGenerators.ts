@@ -4116,7 +4116,12 @@ function assembleContextSliceXml(opts) {
       const isGiantClass = b.kind === 'class' && b.lineCount > 50;
       const inFocalFile = focalFiles.has(b.filePath);
       if (isFocalComplete) {
-        if (!(calleeHop === 1 || calleeHop === 2 || hop === 1 || (inFocalFile && isSkel))) continue;
+        // Prune same-file internal methods/functions: they are already part of the file outline.
+        // Listing them in [FOLDED] triggers over-exploration traps in small models.
+        if (inFocalFile) continue;
+        // For external symbols, only retain direct callees or core interface/type declarations
+        if (calleeHop !== 1 && hop !== 1) continue;
+        if (b.kind !== 'interface' && b.kind !== 'type' && b.kind !== 'class') continue;
         if (b.lineCount < 6) continue;
       }
       seenKeys.add(k);
@@ -4155,6 +4160,8 @@ function assembleContextSliceXml(opts) {
     if (withNotice) {
       const notice = formatBudgetNotice('__USED_VAL__', budget, focalRequiredTokens, recommendedBudget);
       out.push('  <note>' + escapeXmlText(notice) + '</note>');
+    } else if (isFocalComplete) {
+      out.push('  <note>Target implementation is fully captured in the slice (focal_complete="true"). Necessary interfaces, constants, and enclosing definitions are present. Do NOT expand folded symbols unless an unresolved external type reference prevents code completion.</note>');
     }
     for (const rf of renderFiles) {
       if (rf.stubWinner) {
@@ -4696,7 +4703,7 @@ const TOOL_DEF = {
 
 const EXPAND_TOOL_DEF = {
   name: 'expand_skeleton_cluster',
-  description: 'Skeleton Expansion MCP tool to expand specific folded dependencies once (definition-first, prefer exact symbol names from [FOLDED]). Do not repeat identical expand calls when a <note> states all matches are expanded or no additional matches remain.',
+  description: 'Skeleton Expansion MCP tool to expand specific folded dependencies once (definition-first, prefer exact symbol names from [FOLDED]). Do NOT call when focal_complete="true" unless an unresolved external type reference prevents code completion. Do not repeat identical expand calls when a <note> states all matches are expanded or no additional matches remain.',
   annotations: { readOnlyHint: true },
   _meta: { 'anthropic/maxResultSizeChars': 200000 },
   inputSchema: {

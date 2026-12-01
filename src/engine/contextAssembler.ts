@@ -2055,7 +2055,12 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       const isGiantClass = n.kind === 'class' && n.lineCount > 50;
       const inFocalFile = focalFileIds.has(n.fileId);
       if (isFocalComplete) {
-        if (!(calleeHop === 1 || calleeHop === 2 || hop === 1 || (inFocalFile && isSkel))) continue;
+        // Prune same-file internal methods/functions: they are already part of the file outline.
+        // Listing them in [FOLDED] triggers over-exploration traps in small models.
+        if (inFocalFile) continue;
+        // For external symbols, only retain direct callees or core interface/type declarations
+        if (calleeHop !== 1 && hop !== 1) continue;
+        if (n.kind !== 'interface' && n.kind !== 'type' && n.kind !== 'class') continue;
         if (n.lineCount < 6) continue;
       }
       seenKeys.add(k);
@@ -2097,6 +2102,8 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     if (withNoticePlaceholder) {
       const notice = formatBudgetNotice('__USED_VAL__', budgetTokens, focalRequiredTokens, recommendedBudget);
       packetSections.push(`  <note>${escapeXmlText(notice)}</note>`);
+    } else if (isFocalComplete) {
+      packetSections.push('  <note>Target implementation is fully captured in the slice (focal_complete="true"). Necessary interfaces, constants, and enclosing definitions are present. Do NOT expand folded symbols unless an unresolved external type reference prevents code completion.</note>');
     }
 
     for (const rf of renderableFiles) {
