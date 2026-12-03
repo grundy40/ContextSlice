@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ctxslice-mcp.mjs — Global Multi-Language MCP Server v0.5.9
+ * ctxslice-mcp.mjs — Global Multi-Language MCP Server v0.6.0
  * Features: Embedded Base64 Tree-sitter WASM + Lazy Cache (~/.contextslice/parsers),
  *           State-Machine Brace Matcher Fallback, True Call Graph (BFS), TF-IDF, subPath Sandbox, mtime Cache
  */
@@ -11,7 +11,7 @@ import readline from 'node:readline';
 import { createRequire } from 'node:module';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
-  process.stdout.write('ctxslice-mcp v0.5.9\n');
+  process.stdout.write('ctxslice-mcp v0.6.0\n');
   process.exit(0);
 }
 
@@ -3587,13 +3587,13 @@ function assembleContextSliceXml(opts) {
 
 const TOOL_DEF = {
   name: 'get_context_slice',
-  description: 'PRIMARY code-reading tool (v0.5.9) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, and Dual-State File Tree. When focal_complete="true" and needed symbols are already shown in <focal>, answer directly without unnecessary expand_skeleton_cluster calls.',
+  description: 'PRIMARY code-reading tool (v0.6.0) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, and Dual-State File Tree. When focal_complete="true" and needed symbols are already shown in <focal>, answer directly without unnecessary expand_skeleton_cluster calls.',
   annotations: { readOnlyHint: true },
   _meta: { 'anthropic/maxResultSizeChars': 200000 },
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Task or symbol keywords (Universal Unicode across CJK/Kana/Hangul/Thai + all space-delimited scripts). MANDATORY FOR AI AGENT CALLERS: When the user prompt is in any non-English language (Traditional/Simplified Chinese, Japanese, Korean, Russian, Spanish, French, German, Vietnamese, etc.), you MUST automatically expand the query by appending the corresponding English code identifiers, technical keywords, and candidate symbol names alongside the original native terms (e.g. "使用者登入 令牌驗證 auth login verifyToken session" or "авторизация пользователя user auth login token"). This ensures simultaneous matching against localized comments/docstrings and English code identifiers. When omitted or empty ("") on a directory, returns a file-tree overview; when empty on a single file, returns an outline-first symbol map. Pass explicit terms for focused code retrieval.', default: '' },
+      query: { type: 'string', description: 'Task or symbol keywords (Universal Unicode across CJK/Kana/Hangul/Thai + all space-delimited scripts). MANDATORY FOR AI AGENT CALLERS: ContextSlice performs exact AST symbol, file path, and comment matching without internal semantic expansion. When handling natural language queries, the calling AI Agent (e.g. Claude) must first analyze semantic intent and extract relevant code identifiers. FOR NON-ENGLISH QUERIES: Translate the prompt into English first, then extract programming keywords (function names, class/type names, variable names, API endpoints, technical terms). RECOMMENDED QUERY FORMAT: Use a hybrid "Language + Intent + Keywords" format (e.g. "TypeScript user login auth verifyToken JwtStrategy" or "Python data export csv generate_report ExportService") combining native terms (for matching localized comments/docstrings) with English code identifiers (for matching AST symbols). ADAPTIVE RETRY: If search results are sub-optimal (e.g. focal_complete != "true", key symbols missing, or empty matches), the Agent MUST autonomously retry with alternative keyword variations, related symbol names, synonyms, or broader technical terms. Empty query behavior: when omitted or empty ("") on a directory, returns a file-tree overview; when empty on a single file, returns an outline-first symbol map. Pass explicit terms for focused code retrieval.', default: '' },
       projectPath: { type: 'string', description: 'Required. Absolute path to target project directory or single file. Absent/null projectPath returns a <parameter_error> (does not fall back to server cwd).' },
       subPath: { type: 'string', description: 'Optional sub-directory or single file path relative to projectPath (e.g. src/auth or index.html)' },
       budget: { type: 'number', description: 'Max token budget (default 8000, capped by 38000 inline chars)' },
@@ -5314,7 +5314,7 @@ async function expandSkeletonCluster(symbols, projectPath, budget = DEFAULT_MCP_
       } else if (includeExpansionNote) {
         sections.push(`  <note>Expanded all ${curExpanded} matching definitions. Do not repeat expand_skeleton_cluster for these symbols.</note>`);
       }
-      return `<skeleton_expansion version="0.5.9" root="${escapeXmlAttr(root)}" subPath="${escapeXmlAttr(subPath || '')}"${excludedAttr} expanded="${curExpanded}" used="0">\n${sections.join('\n')}\n</skeleton_expansion>`;
+      return `<skeleton_expansion version="0.6.0" root="${escapeXmlAttr(root)}" subPath="${escapeXmlAttr(subPath || '')}"${excludedAttr} expanded="${curExpanded}" used="0">\n${sections.join('\n')}\n</skeleton_expansion>`;
     };
 
     let draftXml = renderExpandPacket();
@@ -5399,7 +5399,7 @@ async function sliceProject(query, projectPath, budget = DEFAULT_MCP_BUDGET, aut
         maxHops: 2,
         autoExpand,
         rootAttr: root,
-        version: '0.5.9',
+        version: '0.6.0',
         subPathTag,
         includeParserAttr: true,
         isSingleFile: false,
@@ -5439,7 +5439,7 @@ async function sliceProject(query, projectPath, budget = DEFAULT_MCP_BUDGET, aut
       maxHops: 2,
       autoExpand,
       rootAttr: root,
-      version: '0.5.9',
+      version: '0.6.0',
       subPathTag,
       includeParserAttr: true,
       isSingleFile,
@@ -5480,9 +5480,9 @@ function formatParameterErrorXml(toolName, missingFields) {
     exampleCall = '{"projectPath": "<absolute path>", "query": "<keywords or empty string>"}';
   }
   const body = '  <hint>' + hint + '</hint>\n  <example_call>' + exampleCall + '</example_call>';
-  const draft = '<parameter_error tool="' + toolName + '" version="0.5.9" missing="' + missingStr + '" used="0">\n' + body + '\n</parameter_error>';
+  const draft = '<parameter_error tool="' + toolName + '" version="0.6.0" missing="' + missingStr + '" used="0">\n' + body + '\n</parameter_error>';
   const usedTk = estimateTokens(draft);
-  return '<parameter_error tool="' + toolName + '" version="0.5.9" missing="' + missingStr + '" used="' + usedTk + '">\n' + body + '\n</parameter_error>';
+  return '<parameter_error tool="' + toolName + '" version="0.6.0" missing="' + missingStr + '" used="' + usedTk + '">\n' + body + '\n</parameter_error>';
 }
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -5498,7 +5498,7 @@ rl.on('line', async (line) => {
     return send({
       protocolVersion: req.params?.protocolVersion || '2024-11-05',
       capabilities: { tools: {} },
-      serverInfo: { name: 'ctxslice-thin', version: '0.5.9' }
+      serverInfo: { name: 'ctxslice-thin', version: '0.6.0' }
     });
   }
   if (req.method === 'ping') return send({});

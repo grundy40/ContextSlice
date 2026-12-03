@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ctxslice.mjs — Zero-Config Multi-Language Local Structural Context Pre-Compiler (v0.5.9)
+ * ctxslice.mjs — Zero-Config Multi-Language Local Structural Context Pre-Compiler (v0.6.0)
  * Features: Multi-Language Structural Extractors, State-Machine Brace Matcher, True Call Graph (BFS), TF-IDF, Dual-State File Tree
  */
 import fs from 'node:fs';
@@ -3575,12 +3575,12 @@ function assembleContextSliceXml(opts) {
 
 const args = process.argv.slice(2);
 if (args.includes('--version') || args.includes('-v')) {
-  process.stdout.write('ctxslice v0.5.9\n');
+  process.stdout.write('ctxslice v0.6.0\n');
   process.exit(0);
 }
 if (args.includes('--help') || args.includes('-h')) {
   process.stdout.write(
-    'ContextSlice CLI v0.5.9 — Zero-Config Multi-Language Structural Code Slicer\n\n' +
+    'ContextSlice CLI v0.6.0 — Zero-Config Multi-Language Structural Code Slicer\n\n' +
     'Usage:\n  ctxslice "<query>" [--root <dir|file>] [--sub <path>] [--budget <tokens>] [--exclude <globs>]\n\n' +
     'Options:\n  --root <dir|file>  Target repository directory or single file path (default: current directory)\n' +
     '  --sub <path>       Optional sub-directory or single file path relative to --root\n' +
@@ -4577,7 +4577,7 @@ const outputXml = assembleContextSliceXml({
   maxHops: 2,
   autoExpand: false,
   rootAttr: path.basename(targetRoot),
-  version: '0.5.9',
+  version: '0.6.0',
   subPathTag,
   includeParserAttr: false,
   isSingleFile,

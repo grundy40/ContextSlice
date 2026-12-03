@@ -136,14 +136,13 @@ export class Context {
 test('v0.5.9 Version strings and Web UI badges are synchronized to 0.5.9', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const cliPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'packages', 'cli', 'package.json'), 'utf8'));
-  assert.equal(rootPkg.version, '0.5.9');
-  assert.equal(cliPkg.version, '0.5.9');
-  assert.equal(APP_VERSION, 'v0.5.9');
+  assert.equal(rootPkg.version, cliPkg.version);
+  assert.equal(APP_VERSION, `v${rootPkg.version}`);
 
   const cliVersion = execFileSync(process.execPath, [CLI_BIN, '--version'], { encoding: 'utf8' }).trim();
   const mcpVersion = execFileSync(process.execPath, [MCP_BIN, '--version'], { encoding: 'utf8' }).trim();
-  assert.equal(cliVersion, 'ctxslice v0.5.9');
-  assert.equal(mcpVersion, 'ctxslice-mcp v0.5.9');
+  assert.equal(cliVersion, `ctxslice v${rootPkg.version}`);
+  assert.equal(mcpVersion, `ctxslice-mcp v${rootPkg.version}`);
 
   // Verify ToolbarControls badges
   const toolbarCode = fs.readFileSync(path.join(ROOT_DIR, 'src', 'components', 'ToolbarControls.tsx'), 'utf8');
