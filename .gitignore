@@ -1,10 +1,53 @@
+# Dependencies
 node_modules/
+
+# Build outputs
 build/
 dist/
 coverage/
+
+# OS & IDE
 .DS_Store
+
+# Logs
 *.log
-.env*
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+.env.example.backup
+*.env
+*.env.*
+
+# AI service keys (Google AI Studio, OpenAI, etc.)
+GOOGLE_API_KEY*
+OPENAI_API_KEY*
+DEEPSEEK_API_KEY*
+COHERE_API_KEY*
+ANTHROPIC_API_KEY*
+
+# AI Studio & configuration files
+.aistudio/
+.ai-config/
+ai-studio-config.json
+service-account*.json
+credentials.json
+secrets.yaml
+secrets.yml
+secrets.json
+
+# Keep env.example for reference
 !.env.example
 
+# AI configuration
 .claude/
+
+# GitNexus index (large binary database - 22.9MB+)
+.gitnexus/
+.gitnexus/lbug
+.gitnexus/*.csv
+.gitnexus/*.lock
+
+# CLI/MCP build artifacts
+packages/cli/bin/

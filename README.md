@@ -630,6 +630,10 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 
 ### 8. 版本更新紀錄（Changelog）
 
+#### `v0.6.0`（2026-12-04）
+- **Enhanced Natural Language Query Support for CJK Languages**: Improved the `get_context_slice` MCP tool's `query` parameter description with detailed CJK (Chinese/Japanese/Korean) language support instructions, 2-gram tokenization guidance, and clear fallback mechanisms. This enhancement ensures better code slicing accuracy when queries are expressed in non-English languages by providing explicit token expansion examples and retry guidance.
+- **MCP Tool Schema Documentation Enhancement**: Added comprehensive descriptions in the `query` parameter schema explaining how to handle queries written in Traditional/Simplified Chinese, Japanese, Korean, and other CJK languages, with step-by-step examples for different writing systems.
+
 #### `v0.5.9`（2026-12-01）
 - **同檔案依賴折疊智慧剪枝與防過度探索提示（Anti-Over-Exploration Defense）**：在 `contextAssembler.ts` 與 `scriptGenerators.ts` 中，當焦點符號已完整包含（`focal_complete="true"`）時，主動自 `<dependency_coverage>`（`[FOLDED]`）剪除同檔案內的私有輔助函式與內部方法（因其已包含於檔案骨架中），跨檔符號僅保留直接被呼叫方與核心型別（`interface`／`type`／`class`）。同時於 XML 頂層注入防禦性提示詞 `<note>`，明確指示目標實作已完整、切勿重複展開內部符號，徹底解決 Qwen3.5-9B 等中小模型在動態展開模式下因過度好奇而陷入多輪展開、Token 虛耗及輪次超時的問題。
 - **MCP 工具定義防禦加固**：更新 `expand_skeleton_cluster` 工具描述，明確提醒 Agent 在 `focal_complete="true"` 時除非遭遇外部未解析型別錯誤，否則不應發起展開請求。
