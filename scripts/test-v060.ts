@@ -10,17 +10,17 @@ const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const CLI_BIN = path.join(ROOT_DIR, 'packages', 'cli', 'bin', 'ctxslice.mjs');
 const MCP_BIN = path.join(ROOT_DIR, 'packages', 'cli', 'bin', 'ctxslice-mcp.mjs');
 
-test('v0.6.2 Version strings are synchronized to 0.6.2', () => {
+test('v0.6.3 Version strings are synchronized to 0.6.3', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const cliPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'packages', 'cli', 'package.json'), 'utf8'));
-  assert.equal(rootPkg.version, '0.6.2');
-  assert.equal(cliPkg.version, '0.6.2');
-  assert.equal(APP_VERSION, 'v0.6.2');
+  assert.equal(rootPkg.version, '0.6.3');
+  assert.equal(cliPkg.version, '0.6.3');
+  assert.equal(APP_VERSION, 'v0.6.3');
 
   const cliVersion = execFileSync(process.execPath, [CLI_BIN, '--version'], { encoding: 'utf8' }).trim();
   const mcpVersion = execFileSync(process.execPath, [MCP_BIN, '--version'], { encoding: 'utf8' }).trim();
-  assert.equal(cliVersion, 'ctxslice v0.6.2');
-  assert.equal(mcpVersion, 'ctxslice-mcp v0.6.2');
+  assert.equal(cliVersion, 'ctxslice v0.6.3');
+  assert.equal(mcpVersion, 'ctxslice-mcp v0.6.3');
 });
 
 test('v0.6.0 MCP get_context_slice schema contains natural language query guidance and retry directives', () => {

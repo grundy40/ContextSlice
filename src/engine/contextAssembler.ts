@@ -938,7 +938,7 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
     const treeLines = buildRepositoryFileTree(activeFiles, 1800);
     const packetSections: string[] = [
       `<context_slice mode="file_tree_empty_query" version="${APP_VERSION.replace(/^v/, '')}"${excludedAttr} total_files="${activeFiles.length}">`,
-      '  <note>Empty query received. Returning repository file tree overview; call context_slice again with specific symbol or file keywords to retrieve code.</note>',
+      '  <note>Empty query received. Returning repository file tree overview (capped at ~1.8K tokens; may omit files in large repos - use native ls/find for a complete listing); call context_slice again with specific symbol or file keywords to retrieve code.</note>',
       '  <repository_file_tree>',
       ...treeLines,
       '  </repository_file_tree>',

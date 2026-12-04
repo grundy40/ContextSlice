@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.6.2`)
+# ContextSlice Studio (`v0.6.3`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -176,7 +176,8 @@ Open the **`Copy & Paste`** tab, choose a prompt template (`Code Only` / `Bug Fi
     │   ├── localImporter.ts             # Local folder scanner & ignore/lockfile/secret skip filters
     │   ├── pdfManualExporter.ts         # Offline A4 technical brief PDF generator (jsPDF)
     │   ├── treeSitterBundle.ts          # Base64-embedded web-tree-sitter runtime & core WASM
-    │   └── scriptGenerators.ts          # Generators for CLI, Zero-MCP & 1-Tool MCP scripts
+     │   ├── scriptGenerators.ts          # Generators for CLI, Zero-MCP & 1-Tool MCP scripts
+     │   └── sharedSlicerSource.ts        # Shared slicer helper source (single source for CLI/MCP)
     └── components/
         ├── HeaderBar.tsx                # Navigation tabs, EN/繁中 switcher, tags & rescan
         ├── ToolbarControls.tsx          # Search bar, dynamic Smart Topic Chips & 32K budget
@@ -228,6 +229,11 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.6.3` (2026-12-04)
+- **MCP Schema & File-Tree Guidance**:
+  - Added note in MCP schema and runtime output: file-tree overview is capped at ~1.8K tokens and may omit files in large repos; use native `ls`/`find` for a complete listing.
+  - Clarifies empty-query behavior for agents on large codebases.
 
 #### `v0.6.2` (2026-12-04)
 - **Maintenance & Quality Improvements**:
