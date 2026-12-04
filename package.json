@@ -1,7 +1,7 @@
 {
   "name": "contextslice-studio",
   "private": true,
-  "version": "0.6.1",
+  "version": "0.6.2",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=127.0.0.1",
@@ -14,6 +14,7 @@
     "test": "tsx --test scripts/test-v051.ts scripts/test-v052.ts scripts/test-v058.ts scripts/test-v059.ts scripts/test-v060.ts"
   },
   "dependencies": {
+    "@grundy40/contextslice": "^0.6.1",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
@@ -28,14 +29,13 @@
     "web-tree-sitter": "^0.27.2"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "autoprefixer": "^10.4.21",
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }

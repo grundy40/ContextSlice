@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.6.1`)
+# ContextSlice Studio (`v0.6.2`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -228,6 +228,19 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.6.2` (2026-12-04)
+- **Maintenance & Quality Improvements**:
+  - Added `npm run build:cli` step to both `deploy-pages.yml` and `publish-npm.yml` so generated CLI/MCP binaries exist before tests/publish.
+  - Removed unused `autoprefixer` dependency.
+- **Natural Language Accuracy (Zero-Dictionary, Low-Cost Improvements)**:
+  - Lightweight normalization: `minimalStemVariants` suffix stripping applied in `scoringUtils` and `scriptGenerators`.
+  - Filename/path token weighting: `splitPathTokens` exact token boost (+6 CLI / +30 Web).
+  - Demo/HTML down-weighting: `isDemoOrFixturePath` + prefilter exclusion for non-test intents.
+  - Expanded English/Chinese stopword sets (how/does/work/there/is, etc.).
+  - Diagnostic feedback: when `focal_complete=false`, emit a `<note>Suggested keywords (auto-extracted): ...</note>` in both CLI/MCP and Web UI, derived from top-scored files/symbols.
+  - MCP schema: added candidate keyword extraction hints (`CANDIDATE EXTRACTION HINTS`) and suggested-keyword retry seeds.
+  - Web UI: Smart Topic Chips now auto-derive additional chips from natural-language query tokens (rule-based, no hardcoded dictionary).
 
 #### `v0.6.1` (2026-12-04)
 - **Maintenance & Quality Improvements**:
@@ -655,6 +668,19 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.6.2`（2026-12-04）
+- **維護與品質改進**：
+  - 在 `deploy-pages.yml` 與 `publish-npm.yml` 加入 `npm run build:cli` 步驟，確保測試/發布前生成 CLI/MCP 二進位檔。
+  - 移除未使用的 `autoprefixer` 依賴。
+- **自然語言準確度（零字典、低成本改進）**：
+  - 輕量正規化：`minimalStemVariants` 後綴剝除，套用於 `scoringUtils` 與 `scriptGenerators`。
+  - 檔名/路徑 token 權重：`splitPathTokens` 精確 token 提升（CLI +6 / Web +30）。
+  - Demo/HTML 降權：`isDemoOrFixturePath` + 非 test 意圖 prefilter 排除。
+  - 擴充英/中停用詞集（how/does/work/there/is 等）。
+  - 診斷回饋：當 `focal_complete=false` 時，CLI/MCP 與 Web UI 皆輸出 `<note>Suggested keywords (auto-extracted): ...</note>`，由 top-scored 檔案/符號抽取。
+  - MCP schema：新增候選關鍵字抽取指引（`CANDIDATE EXTRACTION HINTS`）與 suggested-keyword 重試種子。
+  - Web UI：Smart Topic Chips 現依自然語言查詢 token 自動追加 chip（規則式，無硬編碼字典）。
 
 #### `v0.6.1`（2026-12-04）
 - **維護與品質改進**：

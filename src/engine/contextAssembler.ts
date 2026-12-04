@@ -33,9 +33,11 @@ import {
   FILE_LINE_THRESHOLD,
   FileRole,
   formatBudgetNotice,
+  isDemoOrFixturePath,
   isLargeDataFile,
   isPureDataOrLockFile,
   isResourceOrCatalogFile,
+  splitPathTokens,
   mergeLineRanges,
   sliceDataFileWindow,
   sliceFocalWindow,
@@ -495,6 +497,7 @@ export function scoreNodeRelevance(
   const fileBaseName = haystackPath.split('/').pop() ?? haystackPath;
   const fileStem = fileBaseName.replace(/\.[^.]+$/, '');
   const fileNameWords = splitIdentifierWords(fileStem);
+  const pathTokens = splitPathTokens(node.filePath);
   const haystackDoc = node.docComment.toLowerCase();
   const isPlainOrDoc =
     PLAIN_TEXT_CONFIG_EXT_RE.test(node.filePath) ||
@@ -535,6 +538,9 @@ export function scoreNodeRelevance(
     // 2. Filename & Path Boost (strong boost for matching file stem/filename)
     if (fileStem === term) {
       termScore += isCjkMatch ? 42 : 40;
+      termHit = true;
+    } else if (pathTokens.includes(term)) {
+      termScore += isCjkMatch ? 32 : 30;
       termHit = true;
     } else if (fileNameWords.includes(term) || fileBaseName.includes(term)) {
       termScore += isCjkMatch ? 28 : 26;
@@ -613,6 +619,10 @@ export function scoreNodeRelevance(
 
     if (!wantsResourceFiles && !queryNamesData && isResourceOrCatalogFile(node.filePath)) {
       score *= 0.4;
+    }
+    // Demo / fixture / benchmark data down-weight unless the query explicitly wants tests/demo
+    if (score > 0 && isDemoOrFixturePath(node.filePath) && !roleIntents.wantsTests && !wantsResourceFiles) {
+      score *= 0.25;
     }
   }
 
@@ -2094,6 +2104,31 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       ? computeRecommendedBudget(focalRequiredTokens)
       : budgetTokens;
 
+  // Diagnostic feedback: auto-extracted suggested keywords when focal not complete
+  let suggestedKeywordsNote = '';
+  if (!isFocalComplete) {
+    const suggested = new Set<string>();
+    const scoredNodes = nodes
+      .map((n) => ({ n, s: scores.get(n.id) ?? 0 }))
+      .filter((x) => x.s > 0)
+      .sort((a, b) => b.s - a.s)
+      .slice(0, 20);
+    for (const { n } of scoredNodes) {
+      for (const w of splitIdentifierWords(n.filePath)) suggested.add(w);
+      for (const w of splitIdentifierWords(n.name)) suggested.add(w);
+    }
+    for (const f of activeFiles.slice(0, 40)) {
+      for (const w of splitIdentifierWords(f.path)) suggested.add(w);
+    }
+    const GENERIC_PATH_TOKENS = new Set(['src', 'engine', 'scripts', 'tests', 'test', 'components', 'packages', 'lib', 'utils', 'common', 'shared', 'index', 'main', 'app']);
+    const filtered = [...suggested]
+      .filter((w) => !EN_CONVERSATIONAL_STOPWORDS.has(w) && !SYNTAX_NOISE_WORDS.has(w) && !GENERIC_PATH_TOKENS.has(w) && w.length >= 3 && !/^v\d/.test(w))
+      .slice(0, 10);
+    if (filtered.length > 0) {
+      suggestedKeywordsNote = `Suggested keywords (auto-extracted): ${filtered.join(', ')}. Retry the query with these terms if results are incomplete.`;
+    }
+  }
+
   const renderPacket = (withNoticePlaceholder: boolean): string => {
     const packetSections: string[] = [];
     packetSections.push(
@@ -2104,6 +2139,9 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
       packetSections.push(`  <note>${escapeXmlText(notice)}</note>`);
     } else if (isFocalComplete) {
       packetSections.push('  <note>Target implementation is fully captured in the slice (focal_complete="true"). Necessary interfaces, constants, and enclosing definitions are present. Do NOT expand folded symbols unless an unresolved external type reference prevents code completion.</note>');
+    }
+    if (!isFocalComplete && suggestedKeywordsNote) {
+      packetSections.push(`  <note>${escapeXmlText(suggestedKeywordsNote)}</note>`);
     }
 
     for (const rf of renderableFiles) {

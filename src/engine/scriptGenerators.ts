@@ -824,9 +824,34 @@ const EN_CONVERSATIONAL_STOPWORDS = new Set([
   'please', 'pls', 'help', 'me', 'my', 'we', 'our', 'you', 'your', 'they', 'their',
   'it', 'its', 'this', 'that', 'these', 'those', 'there', 'here',
   'and', 'or', 'but', 'so', 'than', 'too', 'very', 'just', 'only', 'also',
-  'fix', 'modify', 'want', 'need', 'tell'
+  'fix', 'modify', 'want', 'need', 'tell',
+  'work', 'works', 'working', 'worked',
+  'make', 'makes', 'making', 'made',
+  'get', 'gets', 'getting', 'got',
+  'set', 'sets', 'setting',
+  'use', 'uses', 'using', 'used',
+  'find', 'finds', 'finding', 'found',
+  'show', 'shows', 'showing', 'shown',
+  'know', 'knows', 'knowing', 'knew',
+  'think', 'thinks', 'thinking', 'thought',
+  'like', 'likes', 'liking', 'liked',
+  'go', 'goes', 'going', 'went', 'gone',
+  'come', 'comes', 'coming', 'came',
+  'take', 'takes', 'taking', 'took', 'taken',
+  'give', 'gives', 'giving', 'gave', 'given',
+  'see', 'sees', 'seeing', 'saw', 'seen',
+  'look', 'looks', 'looking', 'looked',
+  'seem', 'seems', 'seeming', 'seemed',
+  'try', 'tries', 'trying', 'tried',
+  'help', 'helps', 'helping', 'helped',
+  'please', 'thanks', 'thank', 'ok', 'okay',
+  'yes', 'no', 'not', 'just', 'only', 'also', 'really', 'actually', 'basically',
+  'simply', 'maybe', 'perhaps', 'probably', 'definitely', 'certainly',
+  'wrong', 'problem', 'issue', 'error', 'bug', 'question',
+  'some', 'any', 'all', 'most', 'more', 'less', 'much', 'many', 'few',
+  'one', 'two', 'first', 'last', 'next', 'new', 'old', 'good', 'bad', 'right'
 ]);
-const ZH_CONVERSATIONAL_STOPWORDS_RE = /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|[的了嗎呢啊吧著着過把被給跟與及]|ですか|ますか|について|どのように|どうして|なぜ|ください|お願い|해주세요|하세요|입니다|습니다|어떻게|무엇/gu;
+const ZH_CONVERSATIONAL_STOPWORDS_RE = /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|處理|邏輯|功能|程式|負責|相關|流程|應該|可能|需要|想要|請|幫|看|找|做|用|有|沒有|可以|會|要|想|讓|把|被|給|跟|與|及|或|但|所以|因為|如果|雖然|然后|就|也|都|還|已經|還沒|問題|錯誤|[的了嗎呢啊吧著着過把被給跟與及做這那]|ですか|ますか|について|どのように|どうして|なぜ|ください|お願い|해주세요|하세요|입니다|습니다|어떻게|무엇/gu;
 const UNSEGMENTED_SCRIPT_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u309f\u30a0-\u30ff\uff66-\uff9f\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u0e00-\u0e7f]/u;
 const SCRIPT_SEGMENT_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+|[\u3040-\u309f]+|[\u30a0-\u30ff\uff66-\uff9f]+|[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+|[\u0e00-\u0e7f]+|[\p{L}\p{M}\p{N}_]+/gu;
 function containsCJK(s) { return UNSEGMENTED_SCRIPT_RE.test(String(s || '')); }
@@ -903,6 +928,14 @@ function expandQueryTerms(query) {
       }
     }
   }
+  // Minimal stemming: add conservative suffix-stripped variants for English tokens
+  for (const tok of [...terms]) {
+    if (!/^[a-z][a-z0-9_]*$/.test(tok)) continue;
+    for (const v of minimalStemVariants(tok)) {
+      if (!EN_CONVERSATIONAL_STOPWORDS.has(v) && !SYNTAX_NOISE_WORDS.has(v)) terms.add(v);
+    }
+  }
+
   const collected = [...terms].filter(Boolean);
   const nonSyntax = collected.filter((t) => !SYNTAX_NOISE_WORDS.has(t));
   return nonSyntax.length > 0 ? nonSyntax : collected;
@@ -1028,6 +1061,54 @@ function isResourceOrCatalogFile(filePath) {
 }
 
 /**
+ * Minimal, dictionary-free English stemmer variants for a single lowercased token.
+ */
+function minimalStemVariants(tok) {
+  const t = String(tok || '').toLowerCase();
+  if (t.length < 4 || !/^[a-z][a-z0-9_]*$/.test(t)) return [];
+  const out = new Set();
+  const strip = (suffix, minStem = 3) => (t.endsWith(suffix) && t.length - suffix.length >= minStem) ? t.slice(0, t.length - suffix.length) : null;
+  const add = (s) => { if (s && s.length >= 3) out.add(s); };
+  if (t.endsWith('ies') && t.length - 3 >= 3) add(t.slice(0, -3) + 'y');
+  add(strip('es')); add(strip('s')); add(strip('ing')); add(strip('ed'));
+  add(strip('tion')); add(strip('sion')); add(strip('ment')); add(strip('ness'));
+  add(strip('able')); add(strip('ible')); add(strip('er')); add(strip('or')); add(strip('ly'));
+  return Array.from(out).filter((v) => v !== t);
+}
+
+/**
+ * Split a relative path into identifier tokens (camelCase/snake/kebab/dots/slash).
+ */
+function splitPathTokens(relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/');
+  const toks = new Set();
+  for (const seg of norm.split('/')) {
+    if (!seg) continue;
+    const base = seg.replace(/\.[^.]+$/, '');
+    for (const w of splitIdentifierWords(base)) toks.add(w);
+    for (const w of splitIdentifierWords(seg)) toks.add(w);
+  }
+  return Array.from(toks);
+}
+
+/**
+ * Heuristic: is this path a demo/test/fixture/sample file?
+ */
+function queryWantsTestsOrDemo(rawQuery) {
+  const q = String(rawQuery || '').toLowerCase();
+  return /\b(tests?|specs?|pytest|unittest|jest|vitest|demo|example|fixture|sample|benchmark)\b/.test(q) ||
+    /测試|测试|範例|示例|測試資料/.test(q);
+}
+
+function isDemoOrFixturePath(relPath) {
+  const p = String(relPath || '').replace(/\\/g, '/').toLowerCase();
+  if (/^(public|demo|examples?|fixtures?|samples?|testdata|tests?|__tests__|spec)\//.test(p)) return true;
+  if (/(^|\/)(benchmark|demo|sample|fixture|mock)[-_.]/.test(p)) return true;
+  if (/\.(test|spec)\.[a-z0-9]+$/.test(p)) return true;
+  return false;
+}
+
+/**
  * Lightweight file scoring for two-stage ranking.
  * Higher score = higher priority for AST parsing.
  */
@@ -1039,9 +1120,16 @@ function scoreFilesByLightText(files, queryTokens) {
     let score = 0;
     const pathLower = String(rec.relPath || '').toLowerCase();
     const contentLower = String(rec.content || '').toLowerCase();
+    const pathTokens = new Set(splitPathTokens(rec.relPath));
+    const wantsTests = /\b(tests?|specs?)\b/i.test((queryTokens || []).join(' '));
     for (const tok of queryTokens) {
-      if (pathLower.includes(tok)) score += 3;
+      if (pathTokens.has(tok)) score += 6;
+      else if (pathLower.includes(tok)) score += 3;
       if (contentLower.includes(tok)) score += 1;
+    }
+    // Demo/fixture down-weight unless query wants tests/demo
+    if (score > 0 && isDemoOrFixturePath(rec.relPath) && !wantsTests) {
+      score *= 0.25;
     }
     return { rec, score };
   });
@@ -1059,7 +1147,8 @@ function prefilterRecordsByQuery(records, rawQuery) {
   const matched = [];
   for (const rec of records) {
     const pathLower = String(rec.relPath || '').toLowerCase();
-    let hit = queryTokens.some((tok) => pathLower.includes(tok));
+    const pathTokens = new Set(splitPathTokens(rec.relPath));
+    let hit = queryTokens.some((tok) => pathLower.includes(tok) || pathTokens.has(tok));
     if (!hit) {
       const contentLower = String(rec.content || '').toLowerCase();
       hit = queryTokens.some((tok) => contentLower.includes(tok));
@@ -1068,6 +1157,13 @@ function prefilterRecordsByQuery(records, rawQuery) {
   }
   if (matched.length === 0) {
     return { candidates: records, fallbackToAll: true, queryTokens };
+  }
+  const wantsTests = queryWantsTestsOrDemo(trimmed);
+  if (!wantsTests) {
+    const nonDemo = matched.filter((r) => !isDemoOrFixturePath(r.relPath));
+    if (nonDemo.length >= 3 && nonDemo.length < matched.length) {
+      return { candidates: nonDemo, fallbackToAll: false, queryTokens };
+    }
   }
   return { candidates: matched, fallbackToAll: false, queryTokens };
 }
@@ -4077,6 +4173,28 @@ function assembleContextSliceXml(opts) {
 
   const isFocalComplete = focalSet.size > 0 && !focalFolded;
   const focalCompleteAttr = isFocalComplete ? ' focal_complete="true"' : '';
+
+  // Diagnostic feedback: suggested keywords auto-extracted from top-scored files/symbols
+  let suggestedKeywordsNote = '';
+  if (!isFocalComplete) {
+    const suggested = new Set();
+    const top = (scored || []).filter((b) => b && b.score > 0).sort((a, b) => b.score - a.score).slice(0, 20);
+    for (const b of top) {
+      for (const w of splitIdentifierWords(b.filePath || '')) suggested.add(w);
+      for (const w of splitIdentifierWords(b.name || '')) suggested.add(w);
+    }
+    for (const fe of (fileEntries || []).slice(0, 40)) {
+      const rel = (fe && (fe.relPath || fe.path)) || '';
+      for (const w of splitIdentifierWords(rel)) suggested.add(w);
+    }
+    const GENERIC_PATH_TOKENS = new Set(['src', 'engine', 'scripts', 'tests', 'test', 'components', 'packages', 'lib', 'utils', 'common', 'shared', 'index', 'main', 'app']);
+    const filtered = [...suggested]
+      .filter((w) => !EN_CONVERSATIONAL_STOPWORDS.has(w) && !SYNTAX_NOISE_WORDS.has(w) && !GENERIC_PATH_TOKENS.has(w) && w.length >= 3 && !/^v\d/.test(w))
+      .slice(0, 10);
+    if (filtered.length > 0) {
+      suggestedKeywordsNote = 'Suggested keywords (auto-extracted): ' + filtered.join(', ') + '. Retry the query with these terms if results are incomplete.';
+    }
+  }
   let keptOmitted = candidateItems
     .filter((it) =>
       it.score >= Math.max(10, topFocalScore * 0.28) &&
@@ -4162,6 +4280,9 @@ function assembleContextSliceXml(opts) {
       out.push('  <note>' + escapeXmlText(notice) + '</note>');
     } else if (isFocalComplete) {
       out.push('  <note>Target implementation is fully captured in the slice (focal_complete="true"). Necessary interfaces, constants, and enclosing definitions are present. Do NOT expand folded symbols unless an unresolved external type reference prevents code completion.</note>');
+    }
+    if (!isFocalComplete && suggestedKeywordsNote) {
+      out.push('  <note>' + escapeXmlText(suggestedKeywordsNote) + '</note>');
     }
     for (const rf of renderFiles) {
       if (rf.stubWinner) {
@@ -4689,7 +4810,7 @@ const TOOL_DEF = {
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Task or symbol keywords (Universal Unicode across CJK/Kana/Hangul/Thai + all space-delimited scripts). MANDATORY FOR AI AGENT CALLERS: ContextSlice performs exact AST symbol, file path, and comment matching without internal semantic expansion. When handling natural language queries, the calling AI Agent (e.g. Claude) must first analyze semantic intent and extract relevant code identifiers. FOR NON-ENGLISH QUERIES: Translate the prompt into English first, then extract programming keywords (function names, class/type names, variable names, API endpoints, technical terms). RECOMMENDED QUERY FORMAT: Use a hybrid "Language + Intent + Keywords" format (e.g. "TypeScript user login auth verifyToken JwtStrategy" or "Python data export csv generate_report ExportService") combining native terms (for matching localized comments/docstrings) with English code identifiers (for matching AST symbols). ADAPTIVE RETRY: If search results are sub-optimal (e.g. focal_complete != "true", key symbols missing, or empty matches), the Agent MUST autonomously retry with alternative keyword variations, related symbol names, synonyms, or broader technical terms. Empty query behavior: when omitted or empty ("") on a directory, returns a file-tree overview; when empty on a single file, returns an outline-first symbol map. Pass explicit terms for focused code retrieval.', default: '' },
+      query: { type: 'string', description: 'Task or symbol keywords (Universal Unicode across CJK/Kana/Hangul/Thai + all space-delimited scripts). MANDATORY FOR AI AGENT CALLERS: ContextSlice performs exact AST symbol, file path, and comment matching without internal semantic expansion. When handling natural language queries, the calling AI Agent (e.g. Claude) must first analyze semantic intent and extract relevant code identifiers. FOR NON-ENGLISH QUERIES: Translate the prompt into English first, then extract programming keywords (function names, class/type names, variable names, API endpoints, technical terms). RECOMMENDED QUERY FORMAT: Use a hybrid "Language + Intent + Keywords" format (e.g. "TypeScript user login auth verifyToken JwtStrategy" or "Python data export csv generate_report ExportService") combining native terms (for matching localized comments/docstrings) with English code identifiers (for matching AST symbols). ADAPTIVE RETRY: If search results are sub-optimal (e.g. focal_complete != "true", key symbols missing, or empty matches), the Agent MUST autonomously retry with alternative keyword variations, related symbol names, synonyms, or broader technical terms. When focal_complete != \"true\", the response includes a <note>Suggested keywords (auto-extracted): ...</note> listing candidate terms derived from top-scored files/symbols; use these as retry seeds. CANDIDATE EXTRACTION HINTS: derive terms from (1) file basenames and directory names, (2) exported symbol names, (3) identifiers in import statements, (4) domain nouns in comments/docstrings. Prefer 3-8 precise terms over long sentences. Empty query behavior: when omitted or empty ("") on a directory, returns a file-tree overview; when empty on a single file, returns an outline-first symbol map. Pass explicit terms for focused code retrieval.', default: '' },
       projectPath: { type: 'string', description: 'Required. Absolute path to target project directory or single file. Absent/null projectPath returns a <parameter_error> (does not fall back to server cwd).' },
       subPath: { type: 'string', description: 'Optional sub-directory or single file path relative to projectPath (e.g. src/auth or index.html)' },
       budget: { type: 'number', description: 'Max token budget (default ${budgetTokens}, capped by ${maxInlineChars} inline chars)' },

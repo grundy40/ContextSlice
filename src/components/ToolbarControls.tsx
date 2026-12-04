@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { FolderOpen, RotateCcw, Search, Sparkles, Zap, Tag } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { AstSymbolNode } from '../types/context';
+import { extractNormalizedQueryTokens, splitIdentifierWords } from '../engine/scoringUtils';
 
 interface ToolbarControlsProps {
   projectLabel: string;
@@ -153,8 +154,27 @@ export function ToolbarControls({
       }
     }
 
-    return chips.slice(0, 6);
-  }, [files, nodes, fileCount, locale]);
+    // Auto-derive Smart Topic Chips from a natural-language query (rule-based, no hardcoded dict)
+    if (query && query.trim().length >= 3) {
+      const qTokens = extractNormalizedQueryTokens(query);
+      const generic = new Set(['src', 'engine', 'scripts', 'test', 'tests', 'components', 'packages', 'lib', 'utils', 'index', 'main', 'app', 'the', 'and', 'or']);
+      const existingQs = new Set(chips.map((c) => c.q.toLowerCase()));
+      const derived = qTokens
+        .filter((t) => t.length >= 3 && !generic.has(t))
+        .slice(0, 3);
+      for (const tok of derived) {
+        const qStr = tok;
+        if (existingQs.has(qStr.toLowerCase())) continue;
+        chips.push({
+          label: locale === 'en' ? `Query: ${tok}` : `查詢: ${tok}`,
+          q: qStr,
+        });
+        existingQs.add(qStr.toLowerCase());
+      }
+    }
+
+    return chips.slice(0, 8);
+  }, [files, nodes, fileCount, locale, query]);
 
   return (
     <section

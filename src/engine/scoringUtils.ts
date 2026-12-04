@@ -10,6 +10,31 @@ export const ENGLISH_CONVERSATIONAL_STOPWORDS = new Set([
   'it', 'its', 'this', 'that', 'these', 'those', 'there', 'here',
   'and', 'or', 'but', 'so', 'than', 'too', 'very', 'just', 'only', 'also',
   'fix', 'modify', 'want', 'need', 'tell',
+  'work', 'works', 'working', 'worked',
+  'make', 'makes', 'making', 'made',
+  'get', 'gets', 'getting', 'got',
+  'set', 'sets', 'setting',
+  'use', 'uses', 'using', 'used',
+  'find', 'finds', 'finding', 'found',
+  'show', 'shows', 'showing', 'shown',
+  'know', 'knows', 'knowing', 'knew',
+  'think', 'thinks', 'thinking', 'thought',
+  'like', 'likes', 'liking', 'liked',
+  'go', 'goes', 'going', 'went', 'gone',
+  'come', 'comes', 'coming', 'came',
+  'take', 'takes', 'taking', 'took', 'taken',
+  'give', 'gives', 'giving', 'gave', 'given',
+  'see', 'sees', 'seeing', 'saw', 'seen',
+  'look', 'looks', 'looking', 'looked',
+  'seem', 'seems', 'seeming', 'seemed',
+  'try', 'tries', 'trying', 'tried',
+  'help', 'helps', 'helping', 'helped',
+  'please', 'thanks', 'thank', 'ok', 'okay',
+  'yes', 'no', 'not', 'just', 'only', 'also', 'really', 'actually', 'basically',
+  'simply', 'maybe', 'perhaps', 'probably', 'definitely', 'certainly',
+  'wrong', 'problem', 'issue', 'error', 'bug', 'question',
+  'some', 'any', 'all', 'most', 'more', 'less', 'much', 'many', 'few',
+  'one', 'two', 'first', 'last', 'next', 'new', 'old', 'good', 'bad', 'right',
 ]);
 
 export const SYNTAX_NOISE_WORDS = new Set([
@@ -19,7 +44,7 @@ export const SYNTAX_NOISE_WORDS = new Set([
 ]);
 
 export const ZH_CONVERSATIONAL_STOPWORDS_RE =
-  /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|處理|邏輯|功能|程式|負責|相關|流程|[的了嗎呢啊吧著着過把被給跟與及做這那]|ですか|ますか|について|どのように|どうして|なぜ|ください|お願い|해주세요|하세요|입니다|습니다|어떻게|무엇/gu;
+  /為什麼|为什么|怎麼樣|怎么样|怎麼|怎么|如何|請幫我|请帮我|幫我|帮我|請問|请问|修改|更改|調整|调整|一下|什麼|什么|這個|这个|那個|那个|哪裡|哪里|處理|邏輯|功能|程式|負責|相關|流程|應該|可能|需要|想要|請|幫|看|找|做|用|有|沒有|可以|會|要|想|讓|把|被|給|跟|與|及|或|但|所以|因為|如果|雖然|然后|就|也|都|還|已經|還沒|問題|錯誤|bug|一下下|等等|[的了嗎呢啊吧著着過把被給跟與及做這那]|ですか|ますか|について|どのように|どうして|なぜ|ください|お願い|해주세요|하세요|입니다|습니다|어떻게|무엇/gu;
 
 export const RESOURCE_FILE_TOKENS = new Set([
   'asset', 'assets',
@@ -439,6 +464,73 @@ export function splitIdentifierWords(ident: string): string[] {
  * Extracts normalized lowercase query tokens (preserving camelCase & snake_case splitting
  * before lowercasing) plus Unicode/CJK 2-grams for unsegmented scripts.
  */
+/**
+ * Minimal, dictionary-free English stemmer: produces a small set of suffix-stripped
+ * variants for a single (already lowercased) token. Returns [] for non-English or
+ * too-short tokens. Designed to be conservative to avoid over-stemming.
+ */
+export function minimalStemVariants(token: string): string[] {
+  const t = String(token || '').toLowerCase();
+  if (t.length < 4 || !/^[a-z][a-z0-9_]*$/.test(t)) return [];
+  const out = new Set<string>();
+  const strip = (suffix: string, minStem = 3): string | null => {
+    if (t.endsWith(suffix) && t.length - suffix.length >= minStem) {
+      return t.slice(0, t.length - suffix.length);
+    }
+    return null;
+  };
+  const add = (s: string | null) => { if (s && s.length >= 3) out.add(s); };
+  add(strip('ies') && (t.slice(0, -3) + 'y'));
+  add(strip('es'));
+  add(strip('s'));
+  add(strip('ing'));
+  add(strip('ed'));
+  add(strip('tion'));
+  add(strip('sion'));
+  add(strip('ment'));
+  add(strip('ness'));
+  add(strip('able'));
+  add(strip('ible'));
+  add(strip('er'));
+  add(strip('or'));
+  // -ly -> base (e.g. quickly -> quick)
+  add(strip('ly'));
+  return Array.from(out).filter((v) => v !== t);
+}
+
+/**
+ * Splits a relative path into its identifier tokens (camelCase/snake/kebab/dots/slash).
+ */
+export function splitPathTokens(relPath: string): string[] {
+  const norm = String(relPath || '').replace(/\\/g, '/');
+  const segments = norm.split('/');
+  const toks = new Set<string>();
+  for (const seg of segments) {
+    if (!seg) continue;
+    const base = seg.replace(/\.[^.]+$/, ''); // drop extension
+    for (const w of splitIdentifierWords(base)) toks.add(w);
+    for (const w of splitIdentifierWords(seg)) toks.add(w);
+  }
+  return Array.from(toks);
+}
+
+/**
+ * Heuristic: is this path a demo/test/fixture/sample file?
+ */
+export function queryWantsTestsOrDemo(rawQuery: string): boolean {
+  const q = String(rawQuery || '').toLowerCase();
+  return /\b(tests?|specs?|pytest|unittest|jest|vitest|demo|example|fixture|sample|benchmark)\b/.test(q) ||
+    /測試|测试|範例|示例|測試資料/.test(q);
+}
+
+export function isDemoOrFixturePath(relPath: string): boolean {
+  const p = String(relPath || '').replace(/\\/g, '/').toLowerCase();
+  if (/^(public|demo|examples?|fixtures?|samples?|testdata|tests?|__tests__|spec)\//.test(p)) return true;
+  if (/(^|\/)(benchmark|demo|sample|fixture|mock)[-_.]/.test(p)) return true;
+  if (/\.(test|spec)\.[a-z0-9]+$/.test(p)) return true;
+  return false;
+}
+
 export function extractNormalizedQueryTokens(rawQuery: string): string[] {
   const trimmed = String(rawQuery || '').trim();
   if (!trimmed) return [];
@@ -468,6 +560,16 @@ export function extractNormalizedQueryTokens(rawQuery: string): string[] {
     if (UNSEGMENTED_SCRIPT_RE.test(cleaned)) {
       for (const tok of tokenizeCJK2gram(cleaned)) {
         tokens.add(tok);
+      }
+    }
+  }
+
+  // Minimal stemming: add conservative suffix-stripped variants for English tokens
+  for (const tok of Array.from(tokens)) {
+    if (!/^[a-z][a-z0-9_]*$/.test(tok)) continue;
+    for (const v of minimalStemVariants(tok)) {
+      if (!ENGLISH_CONVERSATIONAL_STOPWORDS.has(v) && !SYNTAX_NOISE_WORDS.has(v)) {
+        tokens.add(v);
       }
     }
   }
@@ -662,7 +764,8 @@ export function prefilterFilesByQuery<T extends { path: string; content: string 
   const matched: T[] = [];
   for (const file of files) {
     const pathLower = file.path.toLowerCase();
-    let hit = queryTokens.some((tok) => pathLower.includes(tok));
+    const pathTokens = new Set(splitPathTokens(file.path));
+    let hit = queryTokens.some((tok) => pathLower.includes(tok) || pathTokens.has(tok));
     if (!hit) {
       const contentLower = file.content.toLowerCase();
       hit = queryTokens.some((tok) => contentLower.includes(tok));
@@ -672,6 +775,14 @@ export function prefilterFilesByQuery<T extends { path: string; content: string 
 
   if (matched.length === 0) {
     return { candidates: files, fallbackToAll: true, queryTokens };
+  }
+  // Demo/fixture down-weight: drop demo files from candidates when enough non-demo matches exist
+  const wantsTests = queryWantsTestsOrDemo(trimmed);
+  if (!wantsTests) {
+    const nonDemo = matched.filter((f) => !isDemoOrFixturePath(f.path));
+    if (nonDemo.length >= 3 && nonDemo.length < matched.length) {
+      return { candidates: nonDemo, fallbackToAll: false, queryTokens };
+    }
   }
   return { candidates: matched, fallbackToAll: false, queryTokens };
 }
