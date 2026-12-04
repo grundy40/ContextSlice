@@ -1,10 +1,10 @@
 {
   "name": "contextslice-studio",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "type": "module",
   "scripts": {
-    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev": "vite --port=3000 --host=127.0.0.1",
     "launch": "node start.mjs",
     "build": "vite build",
     "build:cli": "node scripts/build-cli.mjs",

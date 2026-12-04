@@ -119,7 +119,7 @@ export class Context {
 `,
   });
 
-  const xml = runCli([repoDir, 'text response header nosniff', '--budget', '16384']);
+  const xml = runCli(['text response header nosniff', '--root', repoDir, '--budget', '16384']);
 
   assert.ok(xml.includes('focal_complete="true"'), 'CLI output must mark focal_complete="true"');
   assert.ok(

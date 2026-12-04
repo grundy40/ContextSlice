@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.6.0`)
+# ContextSlice Studio (`v0.6.1`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -228,6 +228,18 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.6.1` (2026-12-04)
+- **Maintenance & Quality Improvements**:
+  - Fixed `scripts/test-v059.ts` CLI invocation argument order so the standalone CLI test passes (21/21 tests green).
+  - Removed ad-hoc/external test scripts from the repository root (`test_rea_*.mjs`, `test_react_hooks.mjs`, `test_incomplete_c.c`) and added them to `.gitignore`.
+  - Removed template leftover `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API` from `metadata.json`.
+  - Default dev server bind address changed from `0.0.0.0` to `127.0.0.1` (`package.json` dev script and `start.mjs`) to avoid firewall prompts and LAN exposure.
+  - Unified on npm: removed `bun.lock`, kept `package-lock.json`, and ignored `bun.lock`.
+  - Untracked generated CLI/MCP binaries (`packages/cli/bin/*`) from git (already ignored by `.gitignore`); `build:cli` still runs before publish.
+  - Enabled TypeScript `strict` mode in `tsconfig.json` (lint passes).
+  - Split the production bundle into vendor chunks (react / charts / pdf / motion); main chunk reduced from ~2.06 MB to ~1.03 MB and the Vite chunk-size warning is resolved.
+  - Added `npm test` to the GitHub Pages deploy workflow.
 
 #### `v0.6.0` (2026-12-03)
 - **Natural Language Query Guidance & Adaptive Agent Retry in MCP Tool Schema**:
@@ -643,6 +655,18 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 ---
 
 ### 8. 版本更新紀錄（Changelog）
+
+#### `v0.6.1`（2026-12-04）
+- **維護與品質改進**：
+  - 修正 `scripts/test-v059.ts` 的 CLI 呼叫參數順序，使獨立 CLI 測試通過（21/21 測試全綠）。
+  - 移除根目錄散落的 ad-hoc/外部測試腳本（`test_rea_*.mjs`、`test_react_hooks.mjs`、`test_incomplete_c.c`），並加入 `.gitignore`。
+  - 移除 `metadata.json` 中的模板殘留 `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API`。
+  - 預設 dev server 綁定位址由 `0.0.0.0` 改為 `127.0.0.1`（`package.json` dev 腳本與 `start.mjs`），避免防火牆提示與區域網路暴露。
+  - 統一使用 npm：移除 `bun.lock`，保留 `package-lock.json`，並忽略 `bun.lock`。
+  - 從 git 取消追蹤生成的 CLI/MCP 二進位檔（`packages/cli/bin/*`，`.gitignore` 已忽略）；publish 前仍執行 `build:cli`。
+  - `tsconfig.json` 啟用 TypeScript `strict` 模式（lint 通過）。
+  - 將產出 bundle 拆分為 vendor chunks（react / charts / pdf / motion）；主 chunk 由約 2.06 MB 降至約 1.03 MB，並消除 Vite chunk 大小警告。
+  - 在 GitHub Pages deploy workflow 加入 `npm test` 步驟。
 
 #### `v0.6.0`（2026-12-03）
 - **增強 MCP Tool Schema 以全面支援自然語言查詢（Natural Language Query Schema）**：

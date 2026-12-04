@@ -90,7 +90,7 @@ async function main() {
   console.log(`[ContextSlice] 正在啟動工作台 (${TARGET_URL})...`);
   const devProc = spawn(
     process.execPath,
-    [viteBinPath, '--port', String(PORT), '--host', '0.0.0.0'],
+    [viteBinPath, '--port', String(PORT), '--host', '127.0.0.1'],
     {
       cwd: ROOT_DIR,
       stdio: 'inherit',

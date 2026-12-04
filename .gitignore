@@ -51,3 +51,11 @@ secrets.json
 
 # CLI/MCP build artifacts
 packages/cli/bin/
+
+# Ad-hoc / external test scripts (not part of the project)
+test_rea_*.mjs
+test_react_hooks.mjs
+test_incomplete_c.c
+
+# Unified on npm; ignore bun lockfile
+bun.lock
