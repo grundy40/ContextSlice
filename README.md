@@ -678,6 +678,14 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 
 ### 8. 版本更新紀錄（Changelog）
 
+#### `v0.6.3`（2026-12-04）
+- **程式碼去重（共享切片來源）**：
+  - 將 `src/engine/scriptGenerators.ts`（6,054 → 1,593 行）的共享切片輔助來源常數抽取至新檔 `src/engine/sharedSlicerSource.ts`（4,462 行），讓 CLI/MCP 生成擁有單一來源。
+  - 公開 API 與生成輸出不變；`tsc --noEmit`、`npm test`（21/21）、`vite build`、`npm run build:cli` 全數通過。
+- **MCP Schema 與檔案樹指引**：
+  - MCP schema 與執行時輸出新增說明：檔案樹總覽上限約 1.8K tokens，在大型儲存庫可能省略檔案；完整清單請使用原生 `ls`/`find`。
+  - 澄清大型 codebase 上 empty-query 的行為。
+
 #### `v0.6.2`（2026-12-04）
 - **維護與品質改進**：
   - 在 `deploy-pages.yml` 與 `publish-npm.yml` 加入 `npm run build:cli` 步驟，確保測試/發布前生成 CLI/MCP 二進位檔。
