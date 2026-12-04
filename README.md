@@ -231,6 +231,9 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ### 8. Changelog
 
 #### `v0.6.3` (2026-12-04)
+- **Code Deduplication (Shared Slicer Source)**:
+  - Extracted the shared slicer helper source constants from `src/engine/scriptGenerators.ts` (6,054 → 1,593 lines) into a new `src/engine/sharedSlicerSource.ts` (4,462 lines), giving CLI/MCP generation a single source of truth.
+  - Public API and generated output unchanged; `tsc --noEmit`, `npm test` (21/21), `vite build`, and `npm run build:cli` all pass.
 - **MCP Schema & File-Tree Guidance**:
   - Added note in MCP schema and runtime output: file-tree overview is capped at ~1.8K tokens and may omit files in large repos; use native `ls`/`find` for a complete listing.
   - Clarifies empty-query behavior for agents on large codebases.

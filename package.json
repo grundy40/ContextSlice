@@ -14,7 +14,6 @@
     "test": "tsx --test scripts/test-v051.ts scripts/test-v052.ts scripts/test-v058.ts scripts/test-v059.ts scripts/test-v060.ts"
   },
   "dependencies": {
-    "@grundy40/contextslice": "^0.6.3",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
