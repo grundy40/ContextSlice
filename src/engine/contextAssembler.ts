@@ -470,24 +470,28 @@ export function scoreNodeRelevance(
   intent: 'symbol' | 'text' = 'text',
   wantsResourceFiles = false,
   rawQuery = '',
+  precomputedDF?: Map<string, number>,
 ): number {
   if (queryTerms.length === 0) return 0;
   const totalNodes = Math.max(1, allNodes.length);
 
-  // Compute Document Frequency (DF) for each query term across workspace nodes
-  const termDF = new Map<string, number>();
+  // Compute Document Frequency (DF) for each query term across workspace nodes.
+  // Accepts a precomputed map to avoid O(terms × nodes × codeLength) re-scans in the caller.
+  const termDF = precomputedDF ?? new Map<string, number>();
   for (const term of queryTerms) {
-    let df = 0;
-    for (const n of allNodes) {
-      if (
-        n.name.toLowerCase().includes(term) ||
-        n.filePath.toLowerCase().includes(term) ||
-        n.fullCode.toLowerCase().includes(term)
-      ) {
-        df++;
+    if (!termDF.has(term)) {
+      let df = 0;
+      for (const n of allNodes) {
+        if (
+          n.name.toLowerCase().includes(term) ||
+          n.filePath.toLowerCase().includes(term) ||
+          n.fullCode.toLowerCase().includes(term)
+        ) {
+          df++;
+        }
       }
+      termDF.set(term, Math.max(1, df));
     }
-    termDF.set(term, Math.max(1, df));
   }
 
   const haystackName = node.name.toLowerCase();
@@ -1084,10 +1088,39 @@ export function assembleDynamicContext(options: AssembleOptions): ContextAssembl
   // 1. Score all nodes with TF-IDF scarcity weighting + file-role & definition-vs-mention weighting
   const baseScores = new Map<string, number>();
   const matchedTermsById = new Map<string, number>();
+
+  // Precompute lowercase caches and per-term document frequency once,
+  // avoiding repeated O(nodes × codeLength) scans inside scoreNodeRelevance.
+  const lowerCache = new Map<string, { nameLower: string; pathLower: string; bodyLower: string }>();
+  const termDF = new Map<string, number>();
+  for (const term of queryTerms) termDF.set(term, 0);
+  const hitNodeIds = new Set<string>();
+
   for (const node of nodes) {
+    const nameLower = node.name.toLowerCase();
+    const pathLower = node.filePath.toLowerCase();
+    const bodyLower = node.fullCode.toLowerCase();
+    lowerCache.set(node.id, { nameLower, pathLower, bodyLower });
+
+    let hitAny = false;
+    for (const term of queryTerms) {
+      if (nameLower.includes(term) || pathLower.includes(term) || bodyLower.includes(term)) {
+        hitAny = true;
+        termDF.set(term, (termDF.get(term) ?? 0) + 1);
+      }
+    }
+    if (hitAny) hitNodeIds.add(node.id);
+  }
+
+  for (const node of nodes) {
+    if (!hitNodeIds.has(node.id)) {
+      baseScores.set(node.id, 0);
+      matchedTermsById.set(node.id, 0);
+      continue;
+    }
     baseScores.set(
       node.id,
-      scoreNodeRelevance(node, queryTerms, nodes, roleIntents, intent, wantsResourceFiles, query),
+      scoreNodeRelevance(node, queryTerms, nodes, roleIntents, intent, wantsResourceFiles, query, termDF),
     );
     matchedTermsById.set(node.id, countNodeMatchedTerms(node, queryTerms));
   }
