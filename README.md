@@ -684,6 +684,12 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
 
 ### 8. 版本更新紀錄（Changelog）
 
+#### `v0.6.4`（2026-12-18）
+- **效能與正確性修復**：
+  - `scoreNodeRelevance` 現在預先計算小寫快取與每詞文件頻率，避免 O(terms × nodes × codeLength) 重複掃描；完整 `rea/src`（5,246 檔，45k 節點）的 assemble 階段從約 46s 降至約 1.9s，輸出準確度完全一致。
+  - `extractIdentifiers` 正則由 `{2,}` 改為 `{1,}`，讓 2 字元標識符（`id`、`to`、`go`、`is`、`as`）被正確提取為引用，增加依賴圖遺漏的邊。
+  - `findHtmlClosingTagLine` 現在在測試 `</script>` / `</style>` 前先剝除 JS 字串與註解，防止字串字面量內的閉合標籤誤截腳本；移除遺留的 `void declRe;` 無語句。
+
 #### `v0.6.3`（2026-12-04）
 - **程式碼去重（共享切片來源）**：
   - 將 `src/engine/scriptGenerators.ts`（6,054 → 1,593 行）的共享切片輔助來源常數抽取至新檔 `src/engine/sharedSlicerSource.ts`（4,462 行），讓 CLI/MCP 生成擁有單一來源。
