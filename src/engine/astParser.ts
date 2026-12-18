@@ -79,7 +79,7 @@ function extractIdentifiers(code: string, ownName: string): string[] {
     .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, ' ');
 
   const ids = new Set<string>();
-  const matches = stripped.match(/\b[A-Za-z_][A-Za-z0-9_]{2,}\b/g);
+  const matches = stripped.match(/\b[A-Za-z_][A-Za-z0-9_]{1,}\b/g);
   if (!matches) return [];
   for (const id of matches) {
     if (!STOP_IDENTIFIERS.has(id) && id !== ownName) {
@@ -2212,7 +2212,7 @@ function parseJavaKotlinCSharpSymbols(file: CodeFile): AstSymbolNode[] {
     `^([ \\t]*)${modPrefix}(?:<[^>]+>[ \\t]+)?[A-Za-z_][A-Za-z0-9_<>,\\[\\]?]*[ \\t]+([A-Za-z_][A-Za-z0-9_]*)[ \\t]*\\(`,
   );
 
-  void declRe;
+  
   const typeStack: Array<{ name: string; endLine: number }> = [];
   const lineOffsets: number[] = [];
   let offsetAcc = 0;
