@@ -1799,16 +1799,53 @@ function parseHtmlImports(filePath: string, content: string, allFiles: CodeFile[
   return results;
 }
 
+function stripJsStringsAndComments(line: string): string {
+  let out = '';
+  let i = 0;
+  const len = line.length;
+  while (i < len) {
+    const ch = line[i];
+    const next = line[i + 1];
+
+    // Line comment // -> rest of line is comment
+    if (ch === '/' && next === '/') break;
+
+    // Block comment /* ... */ (same-line)
+    if (ch === '/' && next === '*') {
+      const end = line.indexOf('*/', i + 2);
+      if (end === -1) i = len;
+      else i = end + 2;
+      continue;
+    }
+
+    // Single / Double / Backtick strings
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      i++;
+      while (i < len) {
+        if (line[i] === '\\') { i += 2; continue; }
+        if (line[i] === quote) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 function findHtmlClosingTagLine(lines: string[], startLineIdx: number, tag: string): number {
   if (tag === 'script' || tag === 'style') {
     const closeRawRe = new RegExp(`</${tag}\\s*>`, 'i');
     const firstLine = lines[startLineIdx] ?? '';
     const gtIdx = firstLine.indexOf('>');
-    if (gtIdx !== -1 && closeRawRe.test(firstLine.slice(gtIdx + 1))) {
+    if (gtIdx !== -1 && closeRawRe.test(stripJsStringsAndComments(firstLine.slice(gtIdx + 1)))) {
       return startLineIdx + 1;
     }
     for (let i = startLineIdx + 1; i < lines.length; i++) {
-      if (closeRawRe.test(lines[i])) return i + 1;
+      if (closeRawRe.test(stripJsStringsAndComments(lines[i]))) return i + 1;
     }
     return lines.length;
   }
@@ -1821,7 +1858,7 @@ function findHtmlClosingTagLine(lines: string[], startLineIdx: number, tag: stri
   for (let i = startLineIdx; i < lines.length; i++) {
     const line = lines[i];
     if (inRawTag) {
-      if (new RegExp(`</${inRawTag}\\s*>`, 'i').test(line)) {
+      if (new RegExp(`</${inRawTag}\\s*>`, 'i').test(stripJsStringsAndComments(line))) {
         inRawTag = null;
       }
       continue;
