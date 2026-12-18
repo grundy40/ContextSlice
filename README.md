@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.6.3`)
+# ContextSlice Studio (`v0.6.4`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -229,6 +229,12 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
 ---
 
 ### 8. Changelog
+
+#### `v0.6.4` (2026-12-18)
+- **Performance & Correctness Fixes**:
+  - `scoreNodeRelevance` now precomputes lowercase caches and per-term document frequency once, avoiding O(terms × nodes × codeLength) re-scans; assemble stage on full `rea/src` (5,246 files, 45k nodes) reduced from ~46s to ~1.9s with identical output accuracy.
+  - `extractIdentifiers` regex changed from `{2,}` to `{1,}` so 2-char identifiers (`id`, `to`, `go`, `is`, `as`) are captured as references, adding missing dependency-graph edges.
+  - `findHtmlClosingTagLine` now strips JS strings/comments before testing for `</script>` / `</style>`, preventing inner string literals from truncating script/style nodes; removed leftover `void declRe;` no-op statement.
 
 #### `v0.6.3` (2026-12-04)
 - **Code Deduplication (Shared Slicer Source)**:
