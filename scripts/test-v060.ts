@@ -32,10 +32,14 @@ test('v0.6.0 MCP get_context_slice schema contains natural language query guidan
     'MCP schema must guide agent to analyze semantic intent and extract code identifiers'
   );
 
-  // Verify non-English query translation guidance
+  // Verify non-English query translation guidance (v0.6.5 two-step: translate → split identifiers → combine)
   assert.ok(
-    mcpCode.includes('FOR NON-ENGLISH QUERIES: Translate the prompt into English first, then extract programming keywords'),
-    'MCP schema must instruct translating non-English queries to English programming keywords'
+    mcpCode.includes('FOR NON-ENGLISH QUERIES (TWO-STEP MANDATORY): (1) Translate the technical intent into pure English'),
+    'MCP schema must instruct translating non-English queries to pure English first'
+  );
+  assert.ok(
+    mcpCode.includes('NEVER send a native-only phrase') && mcpCode.includes('dependency graph view'),
+    'MCP schema must forbid native-only queries and include a translate-split example'
   );
 
   // Verify mandatory query instructions for AI agents
