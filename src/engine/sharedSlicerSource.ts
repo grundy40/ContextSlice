@@ -1122,10 +1122,29 @@ function scoreFilesByLightText(files, queryTokens) {
       score *= 0.25;
     }
     // B2: i18n/locale 檔命中打折 (×0.3)——當檔案是 i18n/locale 相關且查詢包含非英文/非ASCII 字元，或查詢明確包含 i18n/locale 關鍵字時
-    const isI18nFile = RESOURCE_FILE_TOKENS.some(tok => pathLower.includes(tok));
+    // use for...of for robust compatibility (avoids potential Set method issues in test envs)
+    let isI18nFile = false;
+    for (const tok of RESOURCE_FILE_TOKENS) {
+      if (pathLower.includes(tok)) {
+        isI18nFile = true;
+        break;
+      }
+    }
     // check if query contains non-ASCII chars OR explicitly mentions i18n/locale tokens
-    const hasNonEnglishInQuery = queryTokens.some(tok => /[^\x20-\x7E]/.test(tok));
-    const queriesExplicitI18n = RESOURCE_FILE_TOKENS.some(tok => queryTokens.includes(tok));
+    let hasNonEnglishInQuery = false;
+    for (const tok of queryTokens) {
+      if (/[^\x20-\x7E]/.test(tok)) {
+        hasNonEnglishInQuery = true;
+        break;
+      }
+    }
+    let queriesExplicitI18n = false;
+    for (const tok of RESOURCE_FILE_TOKENS) {
+      if (queryTokens.includes(tok)) {
+        queriesExplicitI18n = true;
+        break;
+      }
+    }
     if (isI18nFile && (hasNonEnglishInQuery || queriesExplicitI18n)) {
       score *= 0.3;
     }

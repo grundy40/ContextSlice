@@ -10,17 +10,17 @@ const ROOT_DIR = path.resolve(import.meta.dirname, '..');
 const CLI_BIN = path.join(ROOT_DIR, 'packages', 'cli', 'bin', 'ctxslice.mjs');
 const MCP_BIN = path.join(ROOT_DIR, 'packages', 'cli', 'bin', 'ctxslice-mcp.mjs');
 
-test('v0.6.5 Version strings are synchronized to 0.6.5', () => {
+test('v0.6.6 Version strings are synchronized to 0.6.6', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const cliPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'packages', 'cli', 'package.json'), 'utf8'));
-  assert.equal(rootPkg.version, '0.6.5');
-  assert.equal(cliPkg.version, '0.6.5');
-  assert.equal(APP_VERSION, 'v0.6.5');
+  assert.equal(rootPkg.version, '0.6.6');
+  assert.equal(cliPkg.version, '0.6.6');
+  assert.equal(APP_VERSION, 'v0.6.6');
 
   const cliVersion = execFileSync(process.execPath, [CLI_BIN, '--version'], { encoding: 'utf8' }).trim();
   const mcpVersion = execFileSync(process.execPath, [MCP_BIN, '--version'], { encoding: 'utf8' }).trim();
-  assert.equal(cliVersion, 'ctxslice v0.6.5');
-  assert.equal(mcpVersion, 'ctxslice-mcp v0.6.5');
+  assert.equal(cliVersion, 'ctxslice v0.6.6');
+  assert.equal(mcpVersion, 'ctxslice-mcp v0.6.6');
 });
 
 test('v0.6.0 MCP get_context_slice schema contains natural language query guidance and retry directives', () => {
@@ -32,7 +32,7 @@ test('v0.6.0 MCP get_context_slice schema contains natural language query guidan
     'MCP schema must guide agent to analyze semantic intent and extract code identifiers'
   );
 
-  // Verify non-English query translation guidance (v0.6.5 two-step: translate → split identifiers → combine)
+  // Verify non-English query translation guidance (0.6.6 two-step: translate → split identifiers → combine)
   assert.ok(
     mcpCode.includes('FOR NON-ENGLISH QUERIES (TWO-STEP MANDATORY): (1) Translate the technical intent into pure English'),
     'MCP schema must instruct translating non-English queries to pure English first'
@@ -61,7 +61,7 @@ test('v0.6.0 MCP get_context_slice schema contains natural language query guidan
   );
 });
 
-test('v0.6.5 pure-native query hardening: identifier priority (A) + doc-dominant warning (C)', () => {
+test('0.6.6 pure-native query hardening: identifier priority (A) + doc-dominant warning (C)', () => {
   const mcpCode = fs.readFileSync(MCP_BIN, 'utf8');
 
   // Scheme A: pure-native-script query detector must exist in the shared source
@@ -87,7 +87,7 @@ test('v0.6.5 pure-native query hardening: identifier priority (A) + doc-dominant
   );
 });
 
-test('v0.6.5 pure-native fixture: source code outranks docs for a Chinese feature query', () => {
+test('0.6.6 pure-native fixture: source code outranks docs for a Chinese feature query', () => {
   const fixtureDir = path.join(ROOT_DIR, 'scripts', 'fixtures', 'pure-native-fixture');
   const out = execFileSync(process.execPath, [CLI_BIN, '依賴圖', '--root', fixtureDir], { encoding: 'utf8' });
   const srcIdx = out.indexOf('src/deps-graph.ts');
