@@ -80,7 +80,18 @@ npx @grundy40/contextslice ""
 claude mcp add --scope user context-slice -- npx -y -p @grundy40/contextslice ctxslice-mcp
 ```
 
-Or install globally (`npm install -g @grundy40/contextslice`) to use `contextslice`, `ctxslice`, and `ctxslice-mcp` directly.
+Or install globally and check versions with the commands below (this installs the `contextslice`, `ctxslice`, and `ctxslice-mcp` commands):
+
+```bash
+# Install globally
+npm install -g @grundy40/contextslice
+
+# Check the latest version published on npm
+npm view @grundy40/contextslice version
+
+# Check the version installed on this machine
+npm ls -g @grundy40/contextslice
+```
 
 #### 💻 Project Developers (Run or Extend the Web Workbench)
 If you want to run the **ContextSlice Studio Web UI** locally, customize the engine, or rebuild standalone CLI/MCP binaries (`Node.js >= 20` recommended):
@@ -543,7 +554,18 @@ npx @grundy40/contextslice ""
 claude mcp add --scope user context-slice -- npx -y -p @grundy40/contextslice ctxslice-mcp
 ```
 
-若常態使用可全域安裝：`npm install -g @grundy40/contextslice`，即可隨時呼叫 `contextslice`、`ctxslice` 與 `ctxslice-mcp`。
+常態使用可全域安裝並確認版本（安裝後即可隨時呼叫 `contextslice`、`ctxslice` 與 `ctxslice-mcp`）：
+
+```bash
+# 全域安裝
+npm install -g @grundy40/contextslice
+
+# 查詢 npm 上最新發佈的版本
+npm view @grundy40/contextslice version
+
+# 查詢本機已安裝的版本
+npm ls -g @grundy40/contextslice
+```
 
 #### 💻 專案開發者（下載原始碼啟動網頁版工作台與自訂引擎）
 如果你想在本機執行 **ContextSlice Studio 網頁版視覺化工作台**、修改核心引擎或重新建置獨立執行檔（建議 `Node.js >= 20`）：
