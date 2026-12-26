@@ -891,7 +891,7 @@ function splitIdentifierWords(ident) {
     .replace(/[_\-./:]+/gu, ' ')
     .toLowerCase()
     .split(/\s+/)
-    .filter((w) => w.length >= 2 && !EN_CONVERSATIONAL_STOPWORDS.has(w));
+    .filter((w) => w.length >= 3 && !EN_CONVERSATIONAL_STOPWORDS.has(w));
 }
 
 function expandQueryTerms(query) {
@@ -1121,8 +1121,31 @@ function scoreFilesByLightText(files, queryTokens) {
     if (score > 0 && isDemoOrFixturePath(rec.relPath) && !wantsTests) {
       score *= 0.25;
     }
+    // B2: i18n/locale 檔命中打折 (×0.3)——當檔案是 i18n/locale 相關且查詢包含非英文/非ASCII 字元，或查詢明確包含 i18n/locale 關鍵字時
+    const isI18nFile = RESOURCE_FILE_TOKENS.some(tok => pathLower.includes(tok));
+    // check if query contains non-ASCII chars OR explicitly mentions i18n/locale tokens
+    const hasNonEnglishInQuery = queryTokens.some(tok => /[^\x20-\x7E]/.test(tok));
+    const queriesExplicitI18n = RESOURCE_FILE_TOKENS.some(tok => queryTokens.includes(tok));
+    if (isI18nFile && (hasNonEnglishInQuery || queriesExplicitI18n)) {
+      score *= 0.3;
+    }
     return { rec, score };
   });
+  // B3: string-heavy file penalty when query has many tokens (non-code ratio > 60%)
+  if (queryTokens.length > 2) {
+    const nonCodeRegex = /[a-zA-Z\s]+/g;
+    // apply penalty per-record when this file's content is >60% non-code strings
+    scored.forEach((recEntry) => {
+      const rpath = String(recEntry.rec.relPath || '').toLowerCase();
+      const rcontentLower = String(recEntry.rec.content || '').toLowerCase();
+      const isStringHeavy = (rcontentLower.match(nonCodeRegex) || []).reduce(
+        (acc, _) => acc + 1, 0
+      ) / Math.max(1, rcontentLower.length) > 0.6;
+      if (isStringHeavy) {
+        recEntry.score *= 0.5;
+      }
+    });
+  }
   scored.sort((a, b) => b.score - a.score || a.rec.relPath.localeCompare(b.rec.relPath));
   return scored;
 }
@@ -4200,7 +4223,7 @@ function assembleContextSliceXml(opts) {
     // caller to retry with code identifiers and optional subPath scoping.
     const topPositive = (scored || []).filter((b) => b && b.score > 0).slice(0, 10);
     const docLikeTop = topPositive.filter((b) => b.role === 'doc' || b.role === 'data').length;
-    if (!roleIntents.wantsDocs && topPositive.length >= 3 && docLikeTop / topPositive.length >= 0.6) {
+    if (!roleIntents.wantsDocs && topPositive.length >= 2 && docLikeTop / topPositive.length >= 1.0) {
       const docNote = '[Doc-Dominated] ' + docLikeTop + ' of the top ' + topPositive.length + ' results are documentation/data files. If you were looking for code, retry with English symbol/file-name identifiers and narrow the scope via subPath (e.g. subPath: "src").';
       suggestedKeywordsNote = suggestedKeywordsNote ? suggestedKeywordsNote + ' ' + docNote : docNote;
     }
