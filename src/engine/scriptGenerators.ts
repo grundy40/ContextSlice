@@ -89,6 +89,13 @@ const excludeMatchers = compileExcludeMatchers(excludeList);
 const queryArg = positionalArgs[0];
 const query = queryArg !== undefined ? queryArg : '${safeQuery}';
 
+// Guardrail: if the first positional arg looks like an existing path, the caller likely
+// meant to use it as --root (repository path) but forgot the flag; warn instead of silently treating it as query keywords.
+if (queryArg !== undefined && queryArg !== '' && fs.existsSync(queryArg) && !args.some(a => a === '--root' || a.startsWith('--root='))) {
+  process.stderr.write('Warning: first positional argument ("' + queryArg + '") looks like an existing file or directory path, but it is being used as the QUERY string.\\n' +
+    'Did you mean: ctxslice "<query keywords>" --root ' + queryArg + '\\n');
+}
+
 if (!fs.existsSync(rawRootArg)) {
   process.stdout.write('Error: root path not found: ' + rawRootArg + '\\n');
   process.exit(1);
@@ -343,13 +350,13 @@ ${SHARED_SLICER_HELPERS_SOURCE}
 
 const TOOL_DEF = {
   name: 'get_context_slice',
-  description: 'PRIMARY code-reading tool (${APP_VERSION}) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, and Dual-State File Tree. When focal_complete="true" and needed symbols are already shown in <focal>, answer directly without unnecessary expand_skeleton_cluster calls.',
+  description: 'PRIMARY code-reading tool (${APP_VERSION}) with Tree-sitter WASM / State-Machine structural parsing, True Call Graph, Definition-First Intent Weighting, Outline-First Large-File Maps, Near-Duplicate Stub Folding, and Dual-State File Tree. MANDATORY FOR AI AGENTS: ALWAYS pass a descriptive "query" when scanning directories — for non-English requests build it as native terms plus English code identifiers, not a vague native-only phrase. When focal_complete="true" and needed symbols are already shown in <focal>, answer directly without unnecessary expand_skeleton_cluster calls.',
   annotations: { readOnlyHint: true },
   _meta: { 'anthropic/maxResultSizeChars': 200000 },
   inputSchema: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Task or symbol keywords (Universal Unicode across CJK/Kana/Hangul/Thai + all space-delimited scripts). MANDATORY FOR AI AGENT CALLERS: ContextSlice performs exact AST symbol, file path, and comment matching without internal semantic expansion. When handling natural language queries, the calling AI Agent (e.g. Claude) must first analyze semantic intent and extract relevant code identifiers. FOR NON-ENGLISH QUERIES: Translate the prompt into English first, then extract programming keywords (function names, class/type names, variable names, API endpoints, technical terms). RECOMMENDED QUERY FORMAT: Use a hybrid "Language + Intent + Keywords" format (e.g. "TypeScript user login auth verifyToken JwtStrategy" or "Python data export csv generate_report ExportService") combining native terms (for matching localized comments/docstrings) with English code identifiers (for matching AST symbols). ADAPTIVE RETRY: If search results are sub-optimal (e.g. focal_complete != "true", key symbols missing, or empty matches), the Agent MUST autonomously retry with alternative keyword variations, related symbol names, synonyms, or broader technical terms. When focal_complete != \"true\", the response includes a <note>Suggested keywords (auto-extracted): ...</note> listing candidate terms derived from top-scored files/symbols; use these as retry seeds. CANDIDATE EXTRACTION HINTS: derive terms from (1) file basenames and directory names, (2) exported symbol names, (3) identifiers in import statements, (4) domain nouns in comments/docstrings. Prefer 3-8 precise terms over long sentences. Empty query behavior: when omitted or empty ("") on a directory, returns a file-tree overview (capped at ~1.8K tokens; may omit files in large repos - use native ls/find for a complete listing); when empty on a single file, returns an outline-first symbol map. Pass explicit terms for focused code retrieval.', default: '' },
+      query: { type: 'string', description: 'Task or symbol keywords (Universal Unicode across CJK/Kana/Hangul/Thai + all space-delimited scripts). RECOMMENDED QUERY FORMAT: Use a hybrid "Language + Intent + Keywords" format — combine native terms with ENGLISH CODE IDENTIFIERS; NOT the raw user sentence. For NON-ENGLISH requests you MUST add English identifiers next to a few native terms, or a vague native-only phrase collides with docs/README instead of code. Add subPath (e.g. src/engine) to scope the search. MANDATORY FOR AI AGENT CALLERS: ContextSlice performs exact AST symbol, file path, and comment matching without internal semantic expansion. DO NOT OMIT THIS PARAMETER. When handling natural language queries, the calling AI Agent (e.g. Claude) must first analyze semantic intent and extract relevant code identifiers. FOR NON-ENGLISH QUERIES: Translate the prompt into English first, then extract programming keywords (function names, class/type names, variable names, API endpoints, technical terms). ADAPTIVE RETRY: If search results are sub-optimal (e.g. focal_complete != "true", key symbols missing, or empty matches), the Agent MUST autonomously retry with alternative keyword variations, related symbol names, synonyms, or broader technical terms. When focal_complete != \"true\", the response includes a <note>Suggested keywords (auto-extracted): ...</note> listing candidate terms derived from top-scored files/symbols; use these as retry seeds. CANDIDATE EXTRACTION HINTS: derive terms from (1) file basenames and directory names, (2) exported symbol names, (3) identifiers in import statements, (4) domain nouns in comments/docstrings. Prefer 3-8 precise terms over long sentences. Empty query behavior: when omitted or empty ("") on a directory, returns a file-tree overview (capped at ~1.8K tokens; may omit files in large repos - use native ls/find for a complete listing); when empty on a single file, returns an outline-first symbol map. Pass explicit terms for focused code retrieval.', default: '' },
       projectPath: { type: 'string', description: 'Required. Absolute path to target project directory or single file. Absent/null projectPath returns a <parameter_error> (does not fall back to server cwd).' },
       subPath: { type: 'string', description: 'Optional sub-directory or single file path relative to projectPath (e.g. src/auth or index.html)' },
       budget: { type: 'number', description: 'Max token budget (default ${budgetTokens}, capped by ${maxInlineChars} inline chars)' },
@@ -1459,11 +1466,11 @@ function formatParameterErrorXml(toolName, missingFields) {
     exampleCall = '{"projectPath": "<absolute path>", "symbols": ["<symbol>"]}';
   } else {
     if (missingList.includes('projectPath') && missingList.includes('query')) {
-      hint = 'Missing projectPath and query. Pass an absolute path and keywords (or query="" for a file tree). Do not retry the identical call; fix parameters first.';
+      hint = 'Missing projectPath and query. Pass an absolute path and keywords (or query="" for a file tree). DO NOT OMIT QUERY when analyzing code. Do not retry the identical call; fix parameters first.';
     } else if (missingList.includes('projectPath')) {
       hint = 'Missing projectPath. Pass an absolute path to the project directory or file. Do not retry the identical call; fix parameters first.';
     } else {
-      hint = 'Missing query. Pass search keywords, or query="" for a file-tree overview. Do not retry the identical call; fix parameters first.';
+      hint = 'Missing query. Pass search keywords, or query="" for a file-tree overview. DO NOT OMIT QUERY when analyzing code. Do not retry the identical call; fix parameters first.';
     }
     exampleCall = '{"projectPath": "<absolute path>", "query": "<keywords or empty string>"}';
   }

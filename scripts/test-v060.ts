@@ -38,6 +38,12 @@ test('v0.6.0 MCP get_context_slice schema contains natural language query guidan
     'MCP schema must instruct translating non-English queries to English programming keywords'
   );
 
+  // Verify mandatory query instructions for AI agents
+  assert.ok(
+    mcpCode.includes('DO NOT OMIT THIS PARAMETER'),
+    'MCP schema must instruct agents not to omit the query parameter'
+  );
+
   // Verify recommended hybrid query format "Language + Intent + Keywords"
   assert.ok(
     mcpCode.includes('RECOMMENDED QUERY FORMAT: Use a hybrid "Language + Intent + Keywords" format'),
