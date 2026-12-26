@@ -903,12 +903,18 @@ async function collectProjectBlocks(root, scanRoot, includeRawContent = false, e
     for (const rec of candidates) rankedScoredRecords.push({ rec, score: 0 });
     for (const rec of neighborRecords) rankedScoredRecords.push({ rec, score: 0 });
     // Sort by scoring: query hit in path > filename > content
+    // v0.6.5: pure native-script query (no ASCII identifier tokens) demotes doc/data files so
+    // source code wins the AST parse slots within the top 15.
+    const pureNativeRank = PURE_NATIVE_SCRIPT_RE.test(rawQuery) && !/[A-Za-z][A-Za-z0-9_$-]{1,}/.test(rawQuery);
+    const isDocLikeRelPath = (p) => DOC_EXT_RE.test(p) || HTML_EXT_RE.test(p) || isPureDataOrLockFile(p) || /(^|\\/)(docs?|documentation|wiki|guides?)\\//i.test(p);
     rankedScoredRecords.sort((a, b) => {
       const aPath = a.rec.relPath.toLowerCase(), bPath = b.rec.relPath.toLowerCase();
       const aContent = a.rec.content?.toLowerCase() || '', bContent = b.rec.content?.toLowerCase() || '';
       const aHasQuery = queryTokensForRanking.some(t => aPath.includes(t) || aContent.includes(t)) ? 1 : 0;
       const bHasQuery = queryTokensForRanking.some(t => bPath.includes(t) || bContent.includes(t)) ? 1 : 0;
-      return bHasQuery - aHasQuery || aPath.localeCompare(bPath);
+      const aPriority = aHasQuery * (pureNativeRank && isDocLikeRelPath(a.rec.relPath) ? 0.3 : 1);
+      const bPriority = bHasQuery * (pureNativeRank && isDocLikeRelPath(b.rec.relPath) ? 0.3 : 1);
+      return bPriority - aPriority || aPath.localeCompare(bPath);
     });
   } else {
     rankedScoredRecords = scoreFilesByLightText(scannedRecords, queryTokensForRanking);

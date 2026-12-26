@@ -837,6 +837,14 @@ const ZH_CONVERSATIONAL_STOPWORDS_RE = /為什麼|为什么|怎麼樣|怎么样|
 const UNSEGMENTED_SCRIPT_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u309f\u30a0-\u30ff\uff66-\uff9f\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u0e00-\u0e7f]/u;
 const SCRIPT_SEGMENT_RE = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+|[\u3040-\u309f]+|[\u30a0-\u30ff\uff66-\uff9f]+|[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]+|[\u0e00-\u0e7f]+|[\p{L}\p{M}\p{N}_]+/gu;
 function containsCJK(s) { return UNSEGMENTED_SCRIPT_RE.test(String(s || '')); }
+// v0.6.5: Pure native-script queries (CJK/Kana/Hangul/Thai/Cyrillic/Arabic/Devanagari) that carry
+// NO ASCII identifier tokens describe a feature in the user's own language; the target is the
+// implementing CODE, not prose documentation.
+const PURE_NATIVE_SCRIPT_RE = /[\u0400-\u04ff\u0600-\u06ff\u0900-\u097f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0e00-\u0e7f]/u;
+function isPureNativeScriptQuery(rawQuery) {
+  const q = String(rawQuery || '');
+  return PURE_NATIVE_SCRIPT_RE.test(q) && !/[A-Za-z][A-Za-z0-9_$-]{1,}/.test(q);
+}
 function tokenizeCJK2gram(text) {
   const raw = String(text || '').trim();
   if (!raw) return [];
@@ -3171,6 +3179,10 @@ function assembleContextSliceXml(opts) {
   const { symbolTableExact, symbolBestStrength, defSymbolsByFile, parsedDefSymbolsByFile } = buildSymbolRegistry(blocks, controlWords);
   const { intent, matchedSymbolTokensExact } = detectQueryIntent(rawQuery, symbolTableExact, controlWords);
 
+  // v0.6.5: pure native-script query → identifier/basename priority: prefer source code,
+  // downweight doc noise (see role multipliers below).
+  const pureNativeQuery = isPureNativeScriptQuery(rawQuery);
+
   const fileHasDefinerMap = new Map();
   let repoHasAnyParsedDef = false;
   let repoHasAnyQueriedDef = false;
@@ -3396,6 +3408,14 @@ function assembleContextSliceXml(opts) {
         else if (effectiveRole === 'test' && !roleIntents.wantsTests && !b.isEffectiveDefiner) score *= 0.22;
         else if (effectiveRole === 'data' && !queryNamesThisDataFile) score *= 0.05;
         else if (effectiveRole === 'source') score *= 1.25;
+      } else if (pureNativeQuery) {
+        // v0.6.5 Pure native-script query (no ASCII identifiers): the user describes a feature in
+        // their own language and wants the implementing CODE. Downweight docs (usually unrelated
+        // prose noise in this script), keep source code on top.
+        if (effectiveRole === 'test' && !roleIntents.wantsTests) score *= 0.35;
+        else if (effectiveRole === 'data' && !queryNamesThisDataFile) score *= 0.06;
+        else if (effectiveRole === 'doc' && !roleIntents.wantsDocs) score *= 0.35;
+        else if (effectiveRole === 'source') score *= 1.35;
       } else {
         // Natural language / prose queries keep doc ranking intact while downweighting unnamed pure data files
         if (effectiveRole === 'test' && !roleIntents.wantsTests) score *= 0.35;
@@ -4175,6 +4195,14 @@ function assembleContextSliceXml(opts) {
       .slice(0, 10);
     if (filtered.length > 0) {
       suggestedKeywordsNote = 'Suggested keywords (auto-extracted): ' + filtered.join(', ') + '. Retry the query with these terms if results are incomplete.';
+    }
+    // v0.6.5 Doc-dominant warning: when the top results are mostly documentation/data, tell the
+    // caller to retry with code identifiers and optional subPath scoping.
+    const topPositive = (scored || []).filter((b) => b && b.score > 0).slice(0, 10);
+    const docLikeTop = topPositive.filter((b) => b.role === 'doc' || b.role === 'data').length;
+    if (!roleIntents.wantsDocs && topPositive.length >= 3 && docLikeTop / topPositive.length >= 0.6) {
+      const docNote = '[Doc-Dominated] ' + docLikeTop + ' of the top ' + topPositive.length + ' results are documentation/data files. If you were looking for code, retry with English symbol/file-name identifiers and narrow the scope via subPath (e.g. subPath: "src").';
+      suggestedKeywordsNote = suggestedKeywordsNote ? suggestedKeywordsNote + ' ' + docNote : docNote;
     }
   }
   let keptOmitted = candidateItems

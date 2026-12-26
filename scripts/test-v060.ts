@@ -56,3 +56,45 @@ test('v0.6.0 MCP get_context_slice schema contains natural language query guidan
     'MCP schema must instruct agent to adaptively retry with alternative keyword variations'
   );
 });
+
+test('v0.6.5 pure-native query hardening: identifier priority (A) + doc-dominant warning (C)', () => {
+  const mcpCode = fs.readFileSync(MCP_BIN, 'utf8');
+
+  // Scheme A: pure-native-script query detector must exist in the shared source
+  assert.ok(
+    mcpCode.includes('function isPureNativeScriptQuery'),
+    'MCP binary must include pure-native-script query detector'
+  );
+
+  // Scheme A: stage-2 sort must demote doc/data files for pure-native queries
+  assert.ok(
+    mcpCode.includes('pureNativeRank'),
+    'MCP binary stage-2 sort must demote docs for pure-native queries (identifier priority)'
+  );
+
+  // Scheme C: doc-dominant warning with subPath scoping suggestion
+  assert.ok(
+    mcpCode.includes('[Doc-Dominated]'),
+    'MCP binary must emit a Doc-Dominated warning note'
+  );
+  assert.ok(
+    mcpCode.includes('retry with English symbol/file-name identifiers and narrow the scope via subPath'),
+    'Doc-Dominated warning must suggest English identifiers + subPath scoping'
+  );
+});
+
+test('v0.6.5 pure-native fixture: source code outranks docs for a Chinese feature query', () => {
+  const fixtureDir = path.join(ROOT_DIR, 'scripts', 'fixtures', 'pure-native-fixture');
+  const out = execFileSync(process.execPath, [CLI_BIN, '依賴圖', '--root', fixtureDir], { encoding: 'utf8' });
+  const srcIdx = out.indexOf('src/deps-graph.ts');
+  const docIdx = out.indexOf('README.md');
+  assert.ok(srcIdx !== -1, 'fixture source file must appear in the slice');
+  assert.ok(
+    docIdx === -1 || srcIdx < docIdx,
+    'for a pure native-language query, source code must rank above documentation'
+  );
+  assert.ok(
+    out.includes('<focal symbol="buildGraph"') || out.includes('buildGraph'),
+    'the buildGraph implementation must surface for the 依賴圖 query'
+  );
+});
