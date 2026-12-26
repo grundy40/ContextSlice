@@ -1,4 +1,4 @@
-# ContextSlice Studio (`v0.6.5`)
+# ContextSlice Studio (`v0.6.6`)
 
 > **Targeted Structural Code Slicing & 1-Tool MCP Brain Plugin for AI Coding Agents**  
 > Before an LLM reads your codebase, ContextSlice builds a local dependency graph via **structural parsing** — returning a compact **Dual-State File Tree** when queries are empty or miss, preserving **complete implementations only for focal targets**, folding `1-hop` / `2-hop` neighbors into **signature skeletons**, and leaving unused budget blank without padding noise.
@@ -247,6 +247,13 @@ Please recommend the cleanest refactoring approach without breaking upstream cal
   - Stage-2 AST parse-slot selection (MCP/CLI): pure native queries demote doc/data-like paths (×0.3) so source files win the top-15 parse slots.
   - `[Doc-Dominated]` recovery note: when an incomplete slice's top-10 results are ≥60% documentation/data files, the output now appends guidance to retry with English symbol/file-name identifiers and narrow the scope via `subPath` (suppressed when the query explicitly asks for docs).
   - Tests: new `scripts/fixtures/pure-native-fixture/` (Chinese docs + TS source) with two `test-v060.ts` cases — static binary markers plus an end-to-end assertion that a pure-Chinese query ranks `src/deps-graph.ts` above the docs and surfaces `buildGraph` as focal. 23/23 tests pass; `tsc --noEmit` clean.
+
+#### `v0.6.6` (2026-12-26)
+- **Native Query Ranking B1–B4**: 
+  - B1: filter tokens < 3 chars: `splitIdentifierWords()` threshold changed from `>= 2` to `>= 3` to reduce noise from short common words
+  - B2: downweight i18n/locale files ×0.3 when query contains non-ASCII or explicit i18n tokens; rewrite `RESOURCE_FILE_TOKENS.some()` to `for...of` iteration over Set
+  - B3: downweight string-heavy files ×0.5 when query has >2 tokens and non-code content ratio >60%
+  - B4: relax [Doc-Dominated] warning threshold from `topPositive.length >= 3 && ratio >= 0.6` to `topPositive.length >= 2 && ratio >= 1.0`
 
 #### `v0.6.4` (2026-12-18)
 - **Performance & Correctness Fixes**:
@@ -719,6 +726,13 @@ npm run build:cli  # 重新編譯並同步版號至 packages/cli/bin/
   - Stage-2 AST 解析位選擇（MCP/CLI）：純 native 查詢對 doc/data 類路徑降權（×0.3），讓 source 檔搶到 top-15 解析位。
   - `[Doc-Dominated]` 復原警示：當不完整 slice 的 top-10 結果有 ≥60% 為文檔/資料檔時，輸出自動附加指引——以英文 symbol/檔名識別符重試，並以 `subPath` 收窄範圍（查詢明確想要文檔時不發出）。
   - 測試：新增 `scripts/fixtures/pure-native-fixture/`（中文文檔 + TS source）與 `test-v060.ts` 兩項測試——binary 靜態標記 + 端到端斷言「純中文查詢下 `src/deps-graph.ts` 排名高於文檔、`buildGraph` 為 focal」。23/23 測試通過，`tsc --noEmit` 乾淨。
+
+#### `v0.6.6`（2026-12-26）
+- **原生語言查詢優化 B1–B4**：
+  - B1: 過濾長度 < 3 的詞：`splitIdentifierWords()` 門檻從 `>= 2` 改為 `>= 3`，減少雜訊
+  - B2: i18n/locale 檔下權 ×0.3：查詢含非 ASCII 或顯示 i18n 時，下權 0.3；將 `RESOURCE_FILE_TOKENS.some()` 改為 `for...of` 迭代 Set
+  - B3: 字串檔下權 ×0.5：查詢 token > 2 且非代碼比例 > 60% 的檔案下權 0.5
+  - B4: [文檔主導] 警示門檻放寬：從 `topPositive.length >= 3 && ratio >= 0.6` 改為 `topPositive.length >= 2 && ratio >= 1.0`
 
 #### `v0.6.4`（2026-12-18）
 - **效能與正確性修復**：
